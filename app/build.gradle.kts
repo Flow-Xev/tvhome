@@ -19,7 +19,7 @@ android {
         minSdk = 26
         targetSdk = 34
         versionCode = (System.getenv("VERSION_CODE") ?: "1").toInt()
-        versionName = System.getenv("VERSION_NAME") ?: "1.1.0"
+        versionName = System.getenv("VERSION_NAME") ?: "1.2.0"
         resourceConfigurations += setOf("en")
         buildConfigField("String", "INSTAGRAM_HANDLE", "\"${localProps.getProperty("INSTAGRAM_HANDLE", "")}\"")
         buildConfigField("String", "TMDB_READ_TOKEN", "\"${localProps.getProperty("TMDB_READ_TOKEN", "")}\"")
@@ -75,7 +75,7 @@ dependencies {
     implementation(platform("androidx.compose:compose-bom:2026.05.01"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")
-    // Real Liquid Glass: refraction (lens), blur and vibrancy of what is behind (Android 12+/13+).
+    // Real Liquid Glass (github.com/Kyant0/AndroidLiquidGlass): lens refraction, blur, vibrancy.
     implementation("io.github.kyant0:backdrop:1.0.6")
     implementation("androidx.media3:media3-exoplayer:1.8.0")
     implementation("androidx.media3:media3-ui:1.8.0")

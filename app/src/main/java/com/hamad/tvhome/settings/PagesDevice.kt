@@ -20,8 +20,11 @@ internal fun buildPage(dest: Dest, c: SettingsController, p: LauncherSettings): 
     Dest.ScreenSaver -> screenSaverPage(c, p)
     Dest.ScreenSaverType -> screenSaverTypePage(c)
     Dest.StartAfter -> startAfterPage(c)
+    Dest.ScreenSaverWidgets -> screenSaverWidgetsPage(c, p)
+    Dest.WeatherCity -> weatherCityPage(c, p)
     Dest.HomeScreen -> homeScreenPage(c, p)
     Dest.Region -> regionPage(c, p)
+    Dest.StreamApp -> streamAppPage(c)
 }
 
 /** A navigation row: chevron, opens [intent] if it resolves, otherwise the row is left out. */

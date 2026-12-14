@@ -1,10 +1,9 @@
-tvhome: Apple TV-style Android TV home screen.
+tvhome 1.2: Apple TV-style Android TV home screen.
 
-- Fresh hero every time you open the TV: random mix of popular, genre, new-this-year and top-rated titles.
-- Home rows change too (random genre rows, New this year, Top rated).
-- Real Liquid Glass on the tab bar, buttons and widget: refraction, blur and vibrancy (Android 12+ blur, 13+ refraction; older TVs get the painted glass).
-- New glass widget: time, date, weather and city.
-- Movie and show names now always show under the posters.
-- Play opens your chosen app (like Castle) and types the title.
+- Fresh hero every time you open the TV or come back to Home after 30 seconds: a random mix of popular, genre, new-this-year and top-rated titles.
+- Home rows change too: random genre rows, New this year, Top rated.
+- Real Liquid Glass (Kyant0/AndroidLiquidGlass): lens refraction with chromatic edges, blur and vibrancy on the tab bar, hero buttons, Home weather/status pills and every screen saver widget. Android 12+ blurs, 13+ refracts; older TVs keep the painted glass.
+- Movie and show names always show under the posters.
+- Settings: Screen Saver > Type and Start After now always open. If Android won't let tvhome change it, you get a clear message and a button that tries every system screen-saver screen. New "Android Screen Saver Settings" row.
 
-Signed release build, Android 8.0+. If an older tvhome is installed, uninstall it first (it was signed with a different key).
+Signed release build, Android 8.0+. If an older tvhome with a different signature is installed, uninstall it first.

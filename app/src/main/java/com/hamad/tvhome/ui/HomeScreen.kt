@@ -191,6 +191,9 @@ private fun rememberShownTab(vm: HomeViewModel): Pair<Tab, Animatable<Float, *>>
 
 private fun scrollTarget(vm: HomeViewModel, page: TabPage): Float {
     if (page.tab == Tab.Apps) return gridScroll(page)
+    // The apps row sits right under the hero: focusing it leaves the screen where it is.
+    // The page only scrolls once focus goes down into the rows below.
+    if (page.hasHero && vm.showsAppsRow(page) && page.row == 0) return 0f
     val heights = pageRowHeights(vm, page)
     val top = if (page.hasHero) heroHeight(vm, page).value else HomeDims.AppsFirstTop.value
     // Apps-first (no hero): the first row already sits under the bar, so it doesn't scroll.
@@ -222,18 +225,18 @@ private fun HeroBackdrop(vm: HomeViewModel, page: TabPage, scroll: Animatable<Fl
     }
 }
 
-/** While the hero or bar has focus the carousel keeps paging itself on the user's interval. */
+/** While the hero or bar has focus the carousel pages itself every ~8 s, without end. */
 @Composable
 private fun HeroAutoplay(vm: HomeViewModel, page: TabPage) {
     val running by remember(page) {
         derivedStateOf {
-            vm.autoplay && vm.resumed && vm.sheet == null && vm.tab == page.tab && page.row < 0 &&
-                page.hero.size > 1
+            vm.autoplay && vm.resumed && vm.sheet == null && vm.tab == page.tab && page.row < 0
+                && page.hero.size > 1 && page.autoAdvances < page.hero.size
         }
     }
-    LaunchedEffect(page, page.heroPage, running, vm.heroIntervalMs) {
+    LaunchedEffect(page, page.heroPage, running) {
         if (!running) return@LaunchedEffect
-        delay(vm.heroIntervalMs)
+        delay(Motion.HERO_AUTOPLAY_MS)
         vm.autoAdvance()
     }
 }

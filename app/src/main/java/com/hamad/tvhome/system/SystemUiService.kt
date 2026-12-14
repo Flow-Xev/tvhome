@@ -59,17 +59,6 @@ class SystemUiService : AccessibilityService() {
     )
 
     private val buttons by lazy { RemoteButtons(this) }
-    private val searcher by lazy { AutoSearcher(this, main) }
-    private val sleepTimer = Runnable { controls.sleepNow() }
-
-    private val autoSearchReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) {
-            val pkg = intent.getStringExtra(com.hamad.tvhome.player.PlayerLauncher.EXTRA_PACKAGE) ?: return
-            val query = intent.getStringExtra(com.hamad.tvhome.player.PlayerLauncher.EXTRA_QUERY) ?: return
-            val submit = intent.getBooleanExtra(com.hamad.tvhome.player.PlayerLauncher.EXTRA_SUBMIT, true)
-            searcher.arm(pkg, query, submit)
-        }
-    }
     private val mouse by lazy { MouseCursor(this) }
     private var holdTask: Runnable? = null
     private var heldFired = false
@@ -93,8 +82,22 @@ class SystemUiService : AccessibilityService() {
         }
     }
 
+    private var autoSearch: AutoSearch? = null
+    private val searchReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context?, intent: android.content.Intent?) {
+            val pkg = intent?.getStringExtra("pkg") ?: return
+            val q = intent.getStringExtra("q") ?: return
+            autoSearch?.start(pkg, q)
+        }
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
+        autoSearch = AutoSearch(this)
+        androidx.core.content.ContextCompat.registerReceiver(
+            this, searchReceiver, android.content.IntentFilter("com.hamad.tvhome.AUTO_SEARCH"),
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
         scope = MainScope()
         controls = SystemControls(this)
         usage = UsageSource(this)
@@ -105,27 +108,16 @@ class SystemUiService : AccessibilityService() {
             addDataScheme("package")
         }
         ContextCompat.registerReceiver(this, packageReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
-        ContextCompat.registerReceiver(
-            this,
-            autoSearchReceiver,
-            IntentFilter(com.hamad.tvhome.player.PlayerLauncher.ACTION_AUTO_SEARCH),
-            ContextCompat.RECEIVER_NOT_EXPORTED,
-        )
-        controls.onSleepTimer = { at ->
-            main.removeCallbacks(sleepTimer)
-            if (at > 0L) main.postAtTime(sleepTimer, at)
-        }
     }
 
     override fun onDestroy() {
+        runCatching { unregisterReceiver(searchReceiver) }
+        autoSearch?.stop()
         router.reset()
         dismissOverlayNow()
         mouse.hide()
         holdTask?.let(main::removeCallbacks)
         runCatching { unregisterReceiver(packageReceiver) }
-        runCatching { unregisterReceiver(autoSearchReceiver) }
-        searcher.cancel()
-        main.removeCallbacks(sleepTimer)
         scope.cancel()
         super.onDestroy()
     }
@@ -141,10 +133,19 @@ class SystemUiService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event == null) return
-        if (searcher.active) searcher.onEvent(event)
-        if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString() ?: return
+        // The stock Google TV home came to the front (a Home press that skipped the key filter,
+        // a wake-up, a remote that sends Home below accessibility): bring this launcher back.
+        val cls = event.className?.toString().orEmpty()
+        if ((pkg == STOCK_LAUNCHER_X && cls.endsWith("HomeActivity")) || (pkg == STOCK_LAUNCHER_TV && cls.endsWith("MainActivity"))) {
+            val now = SystemClock.uptimeMillis()
+            if (now - lastStockRedirect > 700) {
+                lastStockRedirect = now
+                openOwnHome()
+            }
+            return
+        }
         if (pkg == packageName || pkg in TRANSIENT_PACKAGES) return
         session.removeAll { it.packageName == pkg }
         session.addFirst(Usage(pkg, System.currentTimeMillis()))
@@ -243,20 +244,11 @@ class SystemUiService : AccessibilityService() {
             RemoteAction.Back -> performGlobalAction(GLOBAL_ACTION_BACK)
             RemoteAction.Search -> controls.perform(CcKind.Search)
             RemoteAction.Settings -> controls.perform(CcKind.Settings)
-            RemoteAction.OpenApp -> openApp(buttons.app(code, hold))
-            RemoteAction.PlayPause -> controls.media(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
-            RemoteAction.Mute -> say(if (controls.toggleMute()) "Muted" else "Sound on")
-            RemoteAction.Sleep -> controls.perform(CcKind.Sleep)
-            RemoteAction.ScreenSaver -> controls.perform(CcKind.ScreenSaver)
+            RemoteAction.OpenApp -> buttons.app(code, hold)?.let { pkg ->
+                (packageManager.getLeanbackLaunchIntentForPackage(pkg) ?: packageManager.getLaunchIntentForPackage(pkg))
+                    ?.let { runCatching { startActivity(it.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) } }
+            }
         }
-    }
-
-    private fun openApp(pkg: String?) {
-        if (pkg == null) return say("No app chosen for this button")
-        val intent = (packageManager.getLeanbackLaunchIntentForPackage(pkg) ?: packageManager.getLaunchIntentForPackage(pkg))
-            ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-            ?: return say("That app isn't installed anymore")
-        runCatching { startActivity(intent) }.onFailure { Log.w(TAG, "Cannot open $pkg", it) }
     }
 
     private fun say(text: String) = android.widget.Toast.makeText(this, text, android.widget.Toast.LENGTH_SHORT).show()
@@ -280,10 +272,26 @@ class SystemUiService : AccessibilityService() {
         return true
     }
 
+    /**
+     * Home opens this launcher directly. Google TV sends GLOBAL_ACTION_HOME (and the Home key)
+     * to its own launcher whatever the default is, so we start ours ourselves; only if that
+     * fails do we ask the system.
+     */
     private fun goHome() {
         passHomeUntil = SystemClock.uptimeMillis() + PASS_HOME_MS
-        performGlobalAction(GLOBAL_ACTION_HOME)
+        if (!openOwnHome()) performGlobalAction(GLOBAL_ACTION_HOME)
     }
+
+    private fun openOwnHome(): Boolean = runCatching {
+        startActivity(
+            android.content.Intent(android.content.Intent.ACTION_MAIN)
+                .addCategory(android.content.Intent.CATEGORY_HOME)
+                .setClass(this, com.hamad.tvhome.MainActivity::class.java)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED),
+        )
+    }.isSuccess
+
+    private var lastStockRedirect = 0L
 
     // ---- Overlays ----------------------------------------------------------------------------
 
@@ -323,29 +331,8 @@ class SystemUiService : AccessibilityService() {
 
     private fun showControlCenter() {
         mouse.hide()
-        val recents = mutableStateOf<List<AppEntry>>(emptyList())
-        val pending = catalogAsync()
-        val sessionSnapshot = session.toList()
-        val dismissedSnapshot = dismissedAt.toMap()
-        scope.launch {
-            val entries = runCatching { pending.await() }.getOrDefault(emptyList())
-            recents.value = withContext(Dispatchers.IO) {
-                buildCards(entries, sessionSnapshot, dismissedSnapshot)
-                    .filterIsInstance<SwitcherCard.App>().map { it.entry }.take(RECENT_COUNT)
-            }
-        }
         showOverlay { state ->
-            ControlCenter(
-                state = state,
-                controls = controls,
-                recents = recents.value,
-                onOpenApp = { entry ->
-                    runCatching { startActivity(entry.launchIntent) }
-                        .onFailure { Log.w(TAG, "Cannot open ${entry.packageName}", it) }
-                    closeOverlay()
-                },
-                onSelect = { kind -> onControlSelected(kind) },
-            )
+            ControlCenter(state, controls) { kind -> onControlSelected(kind) }
         }
     }
 
@@ -356,18 +343,11 @@ class SystemUiService : AccessibilityService() {
                 dismissOverlayNow()
                 controls.perform(kind)
             }
+            CcKind.Recents -> { dismissOverlayNow(); showSwitcher() }
             CcKind.Cursor -> {
                 dismissOverlayNow()
                 mouse.toggle(buttons.largeCursor)
-                say(if (mouse.active) "Cursor mode. Hold Home for Control Center to turn it off." else "Normal mode")
-            }
-            CcKind.Switcher -> {
-                dismissOverlayNow()
-                main.post { showSwitcher() }
-            }
-            CcKind.Home -> {
-                dismissOverlayNow()
-                goHome()
+                say(if (mouse.active) "Cursor mode. Press the cursor button to exit." else "Normal mode")
             }
             else -> {
                 controls.perform(kind)
@@ -441,8 +421,9 @@ class SystemUiService : AccessibilityService() {
     private companion object {
         const val TAG = "SystemUi"
         const val PASS_HOME_MS = 500L
+        const val STOCK_LAUNCHER_X = "com.google.android.apps.tv.launcherx"
+        const val STOCK_LAUNCHER_TV = "com.google.android.tvlauncher"
         const val SESSION_LIMIT = 30
-        const val RECENT_COUNT = 5
         val CLOSE_KEYS = setOf(KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE)
         val OWNED_KEYS = setOf(
             KeyEvent.KEYCODE_DPAD_UP,

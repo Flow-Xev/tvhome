@@ -91,7 +91,7 @@ object Motion {
     fun <T> focus() = TvMotion.focus<T>()
     fun <T> move() = TvMotion.move<T>()
     fun <T> scroll() = spring<T>(dampingRatio = 0.92f, stiffness = 260f)
-    const val HERO_AUTOPLAY_MS = 8_000L
+    const val HERO_AUTOPLAY_MS = 6_000L
     const val HERO_FADE_MS = 380
     const val TAB_OUT_MS = 110
     const val TAB_IN_MS = 200

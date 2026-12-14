@@ -30,6 +30,19 @@ class SearchActivity : ComponentActivity(), SearchActions {
 
     override val netflixInstalled: Boolean get() = netflixIntent() != null
 
+    override val streamLabel: String? get() = com.hamad.tvhome.Streamer.resolve(this)?.second
+
+    /** Opens the title in the movie app (Castle by default) and has it searched for. */
+    override fun openInStream(item: TmdbItem) {
+        val (pkg, _) = com.hamad.tvhome.Streamer.resolve(this) ?: return
+        val launcher = packageManager.getLeanbackLaunchIntentForPackage(pkg)
+            ?: packageManager.getLaunchIntentForPackage(pkg) ?: return
+        val (intent, typed) = com.hamad.tvhome.Streamer.intentFor(this, pkg, item.title, launcher)
+        if (start(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) && typed) {
+            window.decorView.postDelayed({ com.hamad.tvhome.Streamer.requestSearch(this, pkg, item.title) }, 600)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         model = SearchModel(applicationContext)

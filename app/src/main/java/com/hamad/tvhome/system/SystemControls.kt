@@ -20,23 +20,17 @@ import com.hamad.tvhome.settings.SettingsActivity
 
 /** One Control Center function. Only kinds whose action really works on this box are shown. */
 enum class CcKind(@StringRes val label: Int, @DrawableRes val glyph: Int, val wide: Boolean = false) {
-    Media(R.string.sys_cc_media, R.drawable.sys_play, wide = true),
-    Volume(R.string.sys_cc_volume, R.drawable.sys_speaker, wide = true),
+    Sleep(R.string.sys_cc_sleep, R.drawable.sys_power),
+    ScreenSaver(R.string.sys_cc_screensaver, R.drawable.sys_screensaver),
     Network(R.string.sys_cc_wifi, R.drawable.sys_wifi),
     Bluetooth(R.string.sys_cc_bluetooth, R.drawable.sys_bluetooth),
-    Mute(R.string.sys_cc_mute, R.drawable.sys_mute),
-    Sleep(R.string.sys_cc_sleep, R.drawable.sys_power),
-    SleepTimer(R.string.sys_cc_timer, R.drawable.sys_timer),
-    ScreenSaver(R.string.sys_cc_screensaver, R.drawable.sys_screensaver),
-    FreeRam(R.string.sys_cc_ram, R.drawable.sys_memory),
-    Cursor(R.string.sys_cc_cursor, R.drawable.sys_cursor),
-    Switcher(R.string.sys_cc_switcher, R.drawable.sys_switcher),
-    Home(R.string.sys_cc_home, R.drawable.sys_home),
     Search(R.string.sys_cc_search, R.drawable.sys_search),
-    Display(R.string.sys_cc_display, R.drawable.sys_display),
     Settings(R.string.sys_cc_settings, R.drawable.sys_gear),
-    Buttons(R.string.sys_cc_buttons, R.drawable.sys_remote),
-    Recents(R.string.sys_cc_recents, R.drawable.sys_switcher, wide = true),
+    Buttons(R.string.sys_cc_buttons, R.drawable.sys_gear),
+    Recents(R.string.sys_cc_recents, R.drawable.sys_apps),
+    Stream(R.string.sys_cc_stream, R.drawable.sys_play),
+    Cursor(R.string.sys_cc_cursor, R.drawable.sys_cursor),
+    Volume(R.string.sys_cc_volume, R.drawable.sys_speaker, wide = true),
 }
 
 sealed interface NetworkStatus {
@@ -62,12 +56,6 @@ class SystemControls(private val service: AccessibilityService) {
         .map { Intent(it).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
         .firstOrNull(::resolves)
     private val wifiIntent = Intent(Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    private val displayIntent: Intent? = listOf(Settings.ACTION_DISPLAY_SETTINGS, Settings.ACTION_SOUND_SETTINGS)
-        .map { Intent(it).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-        .firstOrNull(::resolves)
-
-    /** Called with the uptime the box should sleep at (0 = timer off). The service owns the alarm. */
-    var onSleepTimer: ((Long) -> Unit)? = null
 
     fun availableKinds(): List<CcKind> = CcKind.entries.filter(::isAvailable)
 
@@ -76,11 +64,9 @@ class SystemControls(private val service: AccessibilityService) {
         CcKind.ScreenSaver -> resolves(screenSaverIntent)
         CcKind.Network -> resolves(wifiIntent)
         CcKind.Bluetooth -> bluetoothIntent != null
-        CcKind.Search, CcKind.Settings, CcKind.Buttons, CcKind.Media, CcKind.SleepTimer,
-        CcKind.FreeRam, CcKind.Cursor, CcKind.Switcher, CcKind.Home -> true
-        CcKind.Display -> displayIntent != null
-        CcKind.Recents -> false // shown only when the service passes recent apps
-        CcKind.Volume, CcKind.Mute -> !audio.isVolumeFixed && audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC) > 0
+        CcKind.Search, CcKind.Settings, CcKind.Buttons, CcKind.Recents, CcKind.Cursor -> true
+        CcKind.Stream -> streamIntent() != null
+        CcKind.Volume -> !audio.isVolumeFixed && audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC) > 0
     }
 
     /** Runs the tile's action. Volume is adjusted with [stepVolume] instead. */
@@ -93,86 +79,18 @@ class SystemControls(private val service: AccessibilityService) {
             CcKind.Search -> start(Intent(service, SearchActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             CcKind.Settings -> start(Intent(service, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             CcKind.Buttons -> start(Intent(service, ButtonsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            CcKind.Display -> displayIntent?.let(::start)
-            CcKind.Mute -> toggleMute()
-            CcKind.SleepTimer -> cycleSleepTimer()
-            // Handled by the overlay or the service.
-            CcKind.Volume, CcKind.Media, CcKind.FreeRam, CcKind.Cursor, CcKind.Switcher, CcKind.Home, CcKind.Recents -> Unit
+            CcKind.Stream -> streamIntent()?.let(::start)
+            CcKind.Recents, CcKind.Cursor, CcKind.Volume -> Unit
         }
     }
 
-    fun sleepNow() {
-        sleepAt = 0L
-        sleep()
-    }
-
-    // ---- Mute & media --------------------------------------------------------------------------
-
-    fun isMuted(): Boolean = runCatching { audio.isStreamMute(AudioManager.STREAM_MUSIC) }.getOrDefault(false)
-
-    /** Returns the new state: true = muted. */
-    fun toggleMute(): Boolean {
-        runCatching { audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_TOGGLE_MUTE, 0) }
-            .onFailure { Log.w(TAG, "toggle mute failed", it) }
-        return isMuted()
-    }
-
-    fun media(keyCode: Int) {
-        runCatching {
-            val now = android.os.SystemClock.uptimeMillis()
-            audio.dispatchMediaKeyEvent(android.view.KeyEvent(now, now, android.view.KeyEvent.ACTION_DOWN, keyCode, 0))
-            audio.dispatchMediaKeyEvent(android.view.KeyEvent(now, now, android.view.KeyEvent.ACTION_UP, keyCode, 0))
-        }.onFailure { Log.w(TAG, "media key failed", it) }
-    }
-
-    fun isMusicActive(): Boolean = runCatching { audio.isMusicActive }.getOrDefault(false)
-
-    // ---- Sleep timer ---------------------------------------------------------------------------
-
-    /** Minutes left, or 0 when off. */
-    fun sleepMinutesLeft(): Int {
-        val at = sleepAt
-        if (at == 0L) return 0
-        val left = at - android.os.SystemClock.uptimeMillis()
-        return if (left <= 0) 0 else ((left + 59_999) / 60_000).toInt()
-    }
-
-    /** Off → 15 → 30 → 60 → 90 → 120 → Off. Returns the new length in minutes (0 = off). */
-    fun cycleSleepTimer(): Int {
-        val current = sleepLength
-        val next = TIMER_STEPS.firstOrNull { it > current } ?: 0
-        sleepLength = next
-        sleepAt = if (next == 0) 0L else android.os.SystemClock.uptimeMillis() + next * 60_000L
-        onSleepTimer?.invoke(sleepAt)
-        return next
-    }
-
-    // ---- Memory --------------------------------------------------------------------------------
-
-    data class Memory(val availBytes: Long, val totalBytes: Long)
-
-    fun memory(): Memory {
-        val am = service.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
-        val info = android.app.ActivityManager.MemoryInfo()
-        am.getMemoryInfo(info)
-        return Memory(info.availMem, info.totalMem)
-    }
-
-    /**
-     * Stops background apps (never the launcher, the foreground app or system packages) and
-     * returns the bytes the system reports as freed. Blocking: call off the main thread.
-     */
-    fun freeRam(keep: Set<String>): Long {
-        val before = memory().availBytes
-        val am = service.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
-        val launchable = pm.queryIntentActivities(
-            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER), 0,
-        ) + pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
-        launchable.map { it.activityInfo.packageName }.distinct()
-            .filter { it != service.packageName && it !in keep }
-            .forEach { pkg -> runCatching { am.killBackgroundProcesses(pkg) } }
-        Thread.sleep(700)
-        return (memory().availBytes - before).coerceAtLeast(0L)
+    /** The movie app chosen in Settings, else a Castle app. */
+    private fun streamIntent(): Intent? {
+        val saved = service.getSharedPreferences("streaming", Context.MODE_MULTI_PROCESS).getString("app", null)
+        val pkg = saved ?: pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+            .firstOrNull { it.loadLabel(pm).contains("castle", ignoreCase = true) }?.activityInfo?.packageName
+        return pkg?.let { pm.getLeanbackLaunchIntentForPackage(it) ?: pm.getLaunchIntentForPackage(it) }
+            ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
 
     /** API 28+ GLOBAL_ACTION_LOCK_SCREEN puts the box to sleep; older builds start the dream. */
@@ -226,9 +144,5 @@ class SystemControls(private val service: AccessibilityService) {
         /** Android TV Settings' "Remotes & Accessories" pairing screen. */
         const val ACTION_TV_CONNECT_INPUT = "com.google.android.intent.action.CONNECT_INPUT"
         val SOMNAMBULATOR = ComponentName("com.android.systemui", "com.android.systemui.Somnambulator")
-        val TIMER_STEPS = listOf(15, 30, 60, 90, 120)
-        /** Shared so the timer survives the Control Center closing and reopening. */
-        @Volatile var sleepAt = 0L
-        @Volatile var sleepLength = 0
     }
 }

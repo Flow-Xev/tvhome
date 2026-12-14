@@ -9,10 +9,12 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.view.Choreographer
+import android.graphics.Rect
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
+import android.view.accessibility.AccessibilityNodeInfo
 
 /** D-pad driven pointer: OK taps (hold = long press), channel/rewind keys scroll, Back exits. */
 class MouseCursor(private val service: AccessibilityService) {
@@ -107,7 +109,8 @@ class MouseCursor(private val service: AccessibilityService) {
                         animate().scaleX(0.7f).scaleY(0.7f).setDuration(80)
                             .withEndAction { animate().scaleX(1f).scaleY(1f).setDuration(80) }
                     }
-                    gesture(x, y, if (e.eventTime - e.downTime >= 600) 800L else 50L)
+                    if (e.eventTime - e.downTime >= 600) gesture(x, y, 800L)
+                    else if (!clickNodeAt(x.toInt(), y.toInt())) gesture(x, y, 60L)
                 }
             KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_PAGE_UP, KeyEvent.KEYCODE_MEDIA_REWIND ->
                 if (down) gesture(x, y, 200L, 200 * d)
@@ -128,11 +131,31 @@ class MouseCursor(private val service: AccessibilityService) {
         view?.let { wm.updateViewLayout(it, lp) }
     }
 
+    /** Clicks the topmost clickable view under the cursor: far more dependable than a touch. */
+    private fun clickNodeAt(px: Int, py: Int): Boolean {
+        val root = service.rootInActiveWindow ?: return false
+        val node = hit(root, px, py) ?: return false
+        return node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+    }
+
+    private fun hit(n: AccessibilityNodeInfo, px: Int, py: Int): AccessibilityNodeInfo? {
+        if (!n.isVisibleToUser) return null
+        val r = Rect()
+        n.getBoundsInScreen(r)
+        if (!r.contains(px, py)) return null
+        for (i in n.childCount - 1 downTo 0) {
+            val child = n.getChild(i) ?: continue
+            hit(child, px, py)?.let { return it }
+        }
+        return if (n.isClickable && n.isEnabled) n else null
+    }
+
     private fun gesture(fromX: Float, fromY: Float, ms: Long, dragY: Float = 0f) {
         val h = service.resources.displayMetrics.heightPixels - 1f
         val path = Path().apply {
             moveTo(fromX, fromY)
-            if (dragY != 0f) lineTo(fromX, (fromY + dragY).coerceIn(0f, h))
+            // A 1 px line: some TV firmwares ignore a zero-length path as a tap.
+            if (dragY != 0f) lineTo(fromX, (fromY + dragY).coerceIn(0f, h)) else lineTo(fromX + 1f, fromY)
         }
         val stroke = GestureDescription.StrokeDescription(path, 0, ms)
         service.dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)

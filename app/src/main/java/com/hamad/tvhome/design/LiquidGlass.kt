@@ -44,21 +44,35 @@ object LiquidGlass {
         intensity: Float = 0.5f,
         refraction: Dp = 16.dp,
         blurRadius: Dp = 6.dp,
+        /** 0..1 dark body under the light, for white type over a bright scene. */
+        darken: Float = 0.08f,
     ): Modifier {
         val backdrop = LocalGlassBackdrop.current
-        if (backdrop == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return liquidGlass(shape, intensity)
+        if (backdrop == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            val base = if (darken > 0.1f) this.background(Color.Black.copy(alpha = darken), shape) else this
+            return base.liquidGlass(shape, intensity)
+        }
         val i = intensity.coerceIn(0f, 1f)
+        val dark = darken.coerceIn(0f, 1f)
         return this.drawBackdrop(
             backdrop = backdrop,
             shape = { shape },
             effects = {
+                // Order matters: saturate, then frost, then bend the frosted light at the rim.
                 vibrancy()
                 blur(blurRadius.toPx())
                 lens(refraction.toPx(), (refraction * 2).toPx(), depthEffect = true, chromaticAberration = true)
             },
             onDrawSurface = {
-                drawRect(Color.White.copy(alpha = 0.05f + 0.10f * i))
-                drawRect(Color.Black.copy(alpha = 0.08f))
+                if (dark > 0f) drawRect(Color.Black.copy(alpha = dark))
+                // Brighter, milkier glass as focus rises.
+                drawRect(Color.White.copy(alpha = 0.04f + 0.12f * i))
+                drawRect(
+                    Brush.verticalGradient(
+                        0f to Color.White.copy(alpha = 0.10f + 0.10f * i),
+                        0.45f to Color.Transparent,
+                    ),
+                )
             },
         )
     }

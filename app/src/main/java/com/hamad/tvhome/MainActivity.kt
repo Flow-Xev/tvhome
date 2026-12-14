@@ -1,6 +1,10 @@
 package com.hamad.tvhome
 
+import android.Manifest
 import android.content.ActivityNotFoundException
+import android.content.pm.PackageManager
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -32,9 +36,22 @@ class MainActivity : ComponentActivity() {
         override fun onReceive(context: Context, intent: Intent) = vm.reload()
     }
 
+    private val locationRequest = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
+    /** Android only reveals the Wi-Fi network name to apps with location access, so ask once. */
+    private fun askForWifiName() {
+        val prefs = getSharedPreferences("launcher", Context.MODE_PRIVATE)
+        val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+        if (granted || prefs.getBoolean("asked_location", false)) return
+        prefs.edit().putBoolean("asked_location", true).apply()
+        runCatching { locationRequest.launch(Manifest.permission.ACCESS_FINE_LOCATION) }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ShelfImages.install()
+        askForWifiName()
         click = ClickSound(this)
         registerReceiver(
             packageReceiver,

@@ -51,6 +51,9 @@ import com.hamad.tvhome.tmdb.TmdbItem
 interface SearchActions {
     val voiceAvailable: Boolean
     val netflixInstalled: Boolean
+    /** Name of the movie app ("Castle"), or null when none is installed. */
+    val streamLabel: String?
+    fun openInStream(item: TmdbItem)
     fun launchApp(app: AppEntry)
     fun watchTrailer(item: TmdbItem)
     fun openNetflix()
@@ -193,6 +196,8 @@ private fun SearchScreen(model: SearchModel, actions: SearchActions, deepLink: D
             ProductPage(
                 item = item,
                 netflixInstalled = actions.netflixInstalled,
+                streamLabel = actions.streamLabel,
+                onStream = { actions.openInStream(item) },
                 onTrailer = { actions.watchTrailer(item) },
                 onNetflix = actions::openNetflix,
             )

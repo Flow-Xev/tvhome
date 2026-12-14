@@ -11,6 +11,9 @@ import java.util.Locale
  * User-facing launcher preferences, shared by Home (reads), Settings (writes), the screensaver
  * and the system overlays. One process-wide instance; observe [state].
  */
+/** Widgets that start switched off so the first screen saver is calm; all ten can be turned on. */
+val DEFAULT_AMBIENT_HIDDEN: Set<String> = setOf("week", "wind", "air", "moon")
+
 data class LauncherSettings(
     val hiddenApps: Set<String> = emptySet(),
     /** TMDB watch-provider region for Top Shelf content (ISO 3166-1). */
@@ -21,21 +24,11 @@ data class LauncherSettings(
     val aerialShowPrayerTimes: Boolean = true,
     val aerialQuality4k: Boolean = false,
     val clickSounds: Boolean = true,
-    /** Package of the app Play opens (e.g. Castle). null = auto-detect, TRAILER_ONLY = YouTube trailer. */
-    val playerPackage: String? = null,
-    /** Type the title into the player's search box (needs the accessibility service). */
-    val autoSearch: Boolean = true,
-    /** Press the keyboard's search/enter key after typing. */
-    val autoSubmit: Boolean = true,
-    /** Add the release year to the search text. */
-    val searchWithYear: Boolean = false,
-    /** Seconds between automatic hero changes on Home. */
-    val heroIntervalSec: Int = 8,
-) {
-    companion object {
-        const val TRAILER_ONLY = "__trailer__"
-    }
-}
+    /** Weather screen saver: ids (AmbientWidget.id) the user switched off; empty = all ten show. */
+    val ambientHidden: Set<String> = DEFAULT_AMBIENT_HIDDEN,
+    /** City for Home's weather pill, the Weather screen and the screen saver (WeatherCities id). */
+    val weatherCity: String = "anantnag",
+)
 
 class LauncherPrefs private constructor(context: Context) {
     private val prefs: SharedPreferences = context.getSharedPreferences("launcher", Context.MODE_PRIVATE)
@@ -53,11 +46,8 @@ class LauncherPrefs private constructor(context: Context) {
             .putBoolean(K_AERIAL_PRAYER, next.aerialShowPrayerTimes)
             .putBoolean(K_AERIAL_4K, next.aerialQuality4k)
             .putBoolean(K_CLICKS, next.clickSounds)
-            .putString(K_PLAYER, next.playerPackage)
-            .putBoolean(K_AUTO_SEARCH, next.autoSearch)
-            .putBoolean(K_AUTO_SUBMIT, next.autoSubmit)
-            .putBoolean(K_SEARCH_YEAR, next.searchWithYear)
-            .putInt(K_HERO_INTERVAL, next.heroIntervalSec)
+            .putStringSet(K_AMBIENT, next.ambientHidden)
+            .putString(K_WEATHER_CITY, next.weatherCity)
             .apply()
         _state.value = next
     }
@@ -74,11 +64,8 @@ class LauncherPrefs private constructor(context: Context) {
             aerialShowPrayerTimes = prefs.getBoolean(K_AERIAL_PRAYER, d.aerialShowPrayerTimes),
             aerialQuality4k = prefs.getBoolean(K_AERIAL_4K, d.aerialQuality4k),
             clickSounds = prefs.getBoolean(K_CLICKS, d.clickSounds),
-            playerPackage = prefs.getString(K_PLAYER, null),
-            autoSearch = prefs.getBoolean(K_AUTO_SEARCH, d.autoSearch),
-            autoSubmit = prefs.getBoolean(K_AUTO_SUBMIT, d.autoSubmit),
-            searchWithYear = prefs.getBoolean(K_SEARCH_YEAR, d.searchWithYear),
-            heroIntervalSec = prefs.getInt(K_HERO_INTERVAL, d.heroIntervalSec),
+            ambientHidden = prefs.getStringSet(K_AMBIENT, DEFAULT_AMBIENT_HIDDEN)?.toSet().orEmpty(),
+            weatherCity = prefs.getString(K_WEATHER_CITY, null) ?: d.weatherCity,
         )
     }
 
@@ -91,11 +78,8 @@ class LauncherPrefs private constructor(context: Context) {
         private const val K_AERIAL_PRAYER = "aerial_prayer"
         private const val K_AERIAL_4K = "aerial_4k"
         private const val K_CLICKS = "click_sounds"
-        private const val K_PLAYER = "player_pkg"
-        private const val K_AUTO_SEARCH = "auto_search"
-        private const val K_AUTO_SUBMIT = "auto_submit"
-        private const val K_SEARCH_YEAR = "search_year"
-        private const val K_HERO_INTERVAL = "hero_interval"
+        private const val K_AMBIENT = "ambient_hidden"
+        private const val K_WEATHER_CITY = "weather_city"
 
         @Volatile private var instance: LauncherPrefs? = null
 

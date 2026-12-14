@@ -92,13 +92,7 @@ private fun packRows(kinds: List<CcKind>): List<List<CcKind>> {
 }
 
 @Composable
-fun ControlCenter(
-    state: OverlayState,
-    controls: SystemControls,
-    onSelect: (CcKind) -> Unit,
-    @Suppress("UNUSED_PARAMETER") recents: List<com.hamad.tvhome.AppEntry> = emptyList(),
-    @Suppress("UNUSED_PARAMETER") onOpenApp: (com.hamad.tvhome.AppEntry) -> Unit = {},
-) {
+fun ControlCenter(state: OverlayState, controls: SystemControls, onSelect: (CcKind) -> Unit) {
     val rows = remember { packRows(controls.availableKinds()) }
     var focus by remember { mutableStateOf(Cell(0, 0)) }
     // Column to return to after passing through a full-width row (tvOS keeps your lane).

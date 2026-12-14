@@ -21,12 +21,14 @@ import com.hamad.tvhome.home.Tab
 import com.hamad.tvhome.home.TabPage
 import com.hamad.tvhome.home.Title
 import com.hamad.tvhome.home.Zone
-import com.hamad.tvhome.player.PlayerLauncher
 import com.hamad.tvhome.prefs.LauncherPrefs
 import com.hamad.tvhome.prefs.LauncherSettings
 import com.hamad.tvhome.search.SearchActivity
 import com.hamad.tvhome.settings.SettingsActivity
 import com.hamad.tvhome.tmdb.TmdbClient
+import com.hamad.tvhome.weather.WeatherActivity
+import com.hamad.tvhome.weather.WeatherRepository
+import com.hamad.tvhome.weather.WeatherSnapshot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -57,6 +59,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     private val order = OrderStore(app)
     private val prefs = LauncherPrefs.get(app)
     private val tmdb = TmdbClient.get(app)
+    private val weatherRepo = WeatherRepository.get(app)
     private val content = ContentRepository(tmdb)
     private val _intents = MutableSharedFlow<Intent>(extraBufferCapacity = 4)
     val intents: SharedFlow<Intent> = _intents
@@ -83,8 +86,6 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var autoplay by mutableStateOf(true)
         private set
-    var heroIntervalMs by mutableStateOf(8_000L)
-        private set
     /** Bumped on every key press; the UI's inactivity dim restarts from it. */
     var inputSeq by mutableIntStateOf(0)
         private set
@@ -93,6 +94,10 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         private set
 
     val page: TabPage get() = pages.getValue(tab)
+
+    /** Live weather for the pill at the top-left; null (pill hidden) until the first real answer. */
+    var weather by mutableStateOf<WeatherSnapshot?>(null)
+        private set
 
     /** Every installed app in the user's order, hidden ones included (they keep their place). */
     private var allApps: List<AppEntry> = emptyList()
@@ -103,10 +108,21 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         autoplay = settings.topShelfAutoplay
-        heroIntervalMs = settings.heroIntervalSec.coerceIn(3, 120) * 1000L
         pages.getValue(Tab.Home).row = Zone.HERO
         reload()
         viewModelScope.launch { prefs.state.collect(::applySettings) }
+        viewModelScope.launch {
+            weatherRepo.snapshot.collect {
+                weather = it
+                if (it == null && barSlot == Bar.WEATHER) barSlot = Bar.slotOf(tab)
+            }
+        }
+        viewModelScope.launch {
+            while (true) {
+                weatherRepo.refresh()
+                delay(WEATHER_REFRESH_MS)
+            }
+        }
     }
 
     fun reload() {
@@ -153,8 +169,8 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         val prev = settings
         settings = next
         autoplay = next.topShelfAutoplay
-        heroIntervalMs = next.heroIntervalSec.coerceIn(3, 120) * 1000L
         if (next.hiddenApps != prev.hiddenApps) publishApps()
+        if (next.weatherCity != prev.weatherCity) viewModelScope.launch { weatherRepo.refresh(force = true) }
         if (next.contentRegion != region) {
             region = next.contentRegion
             loads.values.forEach { it.cancel() }
@@ -351,7 +367,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         val p = page
         if (p.hero.size < 2) return
         p.heroPage = (p.heroPage + 1) % p.hero.size
-        p.autoAdvances += 1
+        // Not counted: automatic rotation keeps going; only paging by hand pauses it.
     }
 
     // ── Movement ─────────────────────────────────────────────────────────────────────────────
@@ -359,6 +375,39 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     private fun moveInBar(p: TabPage, dir: Dir) {
         when (dir) {
             Dir.Left, Dir.Right -> {
+                if (barSlot == Bar.BLUETOOTH) {
+                    if (dir == Dir.Left) {
+                        barSlot = Bar.STATUS
+                        tick()
+                    } else {
+                        nudge(dir)
+                    }
+                    return
+                }
+                if (barSlot == Bar.STATUS) {
+                    barSlot = if (dir == Dir.Left) Bar.SETTINGS else Bar.BLUETOOTH
+                    tick()
+                    return
+                }
+                if (barSlot == Bar.SETTINGS && dir == Dir.Right) {
+                    barSlot = Bar.STATUS
+                    tick()
+                    return
+                }
+                if (barSlot == Bar.WEATHER) {
+                    if (dir == Dir.Right) {
+                        barSlot = Bar.SEARCH
+                        tick()
+                    } else {
+                        nudge(dir)
+                    }
+                    return
+                }
+                if (barSlot == Bar.SEARCH && dir == Dir.Left && weather != null) {
+                    barSlot = Bar.WEATHER
+                    tick()
+                    return
+                }
                 val next = barSlot + dir.dx
                 if (next !in 0 until Bar.COUNT) return nudge(dir)
                 barSlot = next
@@ -413,7 +462,8 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
                 if (p.hero.isEmpty()) return nudge(dir)
                 val next = ShelfNav.move(ShelfCursor(p.heroPage, p.heroButton), p.hero.size, dir)
                     ?: return nudge(dir)
-                // Paging by hand restarts the auto-rotate timer (the effect is keyed on heroPage).
+                // Paging by hand ends autoplay until focus leaves the hero (HIG: "until focused").
+                if (next.page != p.heroPage) p.autoAdvances = p.hero.size
                 p.heroPage = next.page
                 p.heroButton = next.button
                 tick()
@@ -484,8 +534,39 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         when (barSlot) {
             Bar.SEARCH -> launch(barKey(Bar.SEARCH), Intent(app, SearchActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             Bar.SETTINGS -> launch(barKey(Bar.SETTINGS), Intent(app, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            Bar.WEATHER -> openWeather()
+            Bar.STATUS -> openWifiSettings()
+            Bar.BLUETOOTH -> openBluetoothSettings()
             else -> enterContent(p)
         }
+    }
+
+    /** Opens the full Weather screen (also reachable by tapping or clicking the pill). */
+    fun openWeather() {
+        if (weather == null) return
+        val app = getApplication<Application>()
+        launch(barKey(Bar.WEATHER), Intent(app, WeatherActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    /** Opens the system Wi-Fi settings (also reachable by tapping or clicking the Wi-Fi pill). */
+    fun openWifiSettings() {
+        val app = getApplication<Application>()
+        val intent = listOf(
+            Intent(android.provider.Settings.ACTION_WIFI_SETTINGS),
+            Intent(android.provider.Settings.ACTION_WIRELESS_SETTINGS),
+            Intent(android.provider.Settings.ACTION_SETTINGS),
+        ).firstOrNull { app.packageManager.resolveActivity(it, 0) != null } ?: return
+        launch(barKey(Bar.STATUS), intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    /** Opens the system Bluetooth settings (also reachable by tapping or clicking the Bluetooth pill). */
+    fun openBluetoothSettings() {
+        val app = getApplication<Application>()
+        val intent = listOf(
+            Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS),
+            Intent(android.provider.Settings.ACTION_SETTINGS),
+        ).firstOrNull { app.packageManager.resolveActivity(it, 0) != null } ?: return
+        launch(barKey(Bar.BLUETOOTH), intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
     private fun selectHero(p: TabPage) {
@@ -501,6 +582,10 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val title = titleAt(p, r, col) ?: return
+        // Home plays straight away; Movies and TV Shows open the page with the Open in Castle button.
+        if (p.tab == Tab.Home) {
+            Streamer.pick(getApplication(), allApps)?.let { return streamIn(cardKey(rowId(p, r), title.id), it, title.name) }
+        }
         launch(cardKey(rowId(p, r), title.id), productPage(title))
     }
 
@@ -512,6 +597,9 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
             Zone.BAR -> when (barSlot) {
                 Bar.SEARCH -> "Search"
                 Bar.SETTINGS -> "Settings"
+                Bar.STATUS -> "Wi-Fi settings"
+                Bar.BLUETOOTH -> "Bluetooth settings"
+                Bar.WEATHER -> weather?.let { "Weather, ${it.city.name}, ${it.temp} degrees, ${com.hamad.tvhome.weather.WeatherCodes.label(it.code, it.isDay)}" }.orEmpty()
                 else -> Bar.tabAt(barSlot)?.label.orEmpty()
             }
             Zone.HERO -> p.heroItem?.let {
@@ -529,7 +617,8 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Play opens the streaming app it's featured on, else one that carries it, else its trailer. */
     private fun play(item: HeroItem) {
-        PlayerLauncher.prepare(getApplication(), item.title.name, item.title.meta)?.let { return launch(KEY_PLAY, it) }
+        Streamer.pick(getApplication(), allApps)?.let { return streamIn(KEY_PLAY, it, item.title.name) }
+        // No movie app installed: fall through to the featured provider / trailer.
         installedApp(item.providerPackage)?.let { return launch(KEY_PLAY, it.launchIntent) }
         pressedKey = KEY_PLAY
         viewModelScope.launch {
@@ -538,6 +627,16 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
                 .ifEmpty { if (region != FALLBACK_REGION) tmdb.watchProviders(t.tmdbId, t.mediaType, FALLBACK_REGION) else emptyList() }
             val carrier = ids.firstNotNullOfOrNull { installedApp(Providers.packageFor(it)) }
             launch(KEY_PLAY, carrier?.launchIntent ?: trailer(t))
+        }
+    }
+
+    /** Opens the app, then has it search for the title. */
+    private fun streamIn(key: String, app: AppEntry, name: String) {
+        val (intent, typed) = Streamer.intentFor(getApplication(), app.packageName, name, app.launchIntent)
+        launch(key, intent)
+        if (typed) viewModelScope.launch {
+            delay(600)
+            Streamer.requestSearch(getApplication(), app.packageName, name)
         }
     }
 
@@ -650,6 +749,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         private const val FALLBACK_REGION = "US"
         private const val PRESS_MS = 120L
         private const val PREFETCH_DELAY_MS = 4_000L
+        private const val WEATHER_REFRESH_MS = 20L * 60 * 1000
 
         fun barKey(slot: Int) = "bar:$slot"
         fun cardKey(rowId: String, titleId: String) = "card:$rowId/$titleId"

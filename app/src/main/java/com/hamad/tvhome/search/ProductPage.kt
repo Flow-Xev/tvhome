@@ -69,7 +69,14 @@ private const val LOGO_TIMEOUT_MS = 2500L
  * composed underneath (they stay composed so Back restores focus instantly).
  */
 @Composable
-fun ProductPage(item: TmdbItem, netflixInstalled: Boolean, onTrailer: () -> Unit, onNetflix: () -> Unit) {
+fun ProductPage(
+    item: TmdbItem,
+    netflixInstalled: Boolean,
+    streamLabel: String?,
+    onStream: () -> Unit,
+    onTrailer: () -> Unit,
+    onNetflix: () -> Unit,
+) {
     val context = LocalContext.current
     val tmdb = remember { TmdbClient.get(context) }
     var logo by remember(item) { mutableStateOf<Logo>(Logo.Loading) }
@@ -79,6 +86,7 @@ fun ProductPage(item: TmdbItem, netflixInstalled: Boolean, onTrailer: () -> Unit
     }
 
     val actions = buildList {
+        if (streamLabel != null) add("Open in $streamLabel" to onStream)
         add("Watch Trailer" to onTrailer)
         if (netflixInstalled) add("Open Netflix" to onNetflix)
     }

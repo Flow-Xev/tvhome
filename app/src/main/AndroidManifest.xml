@@ -12,6 +12,9 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <!-- Android only reveals the Wi-Fi network name to apps holding a location permission. -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
     <uses-permission
@@ -71,6 +74,14 @@
             android:taskAffinity="com.hamad.tvhome.search"
             android:windowSoftInputMode="stateAlwaysHidden" />
 
+        <!-- Full weather screen, opened from the Home weather pill. -->
+        <activity
+            android:name=".weather.WeatherActivity"
+            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|smallestScreenSize|uiMode|density|fontScale"
+            android:exported="false"
+            android:screenOrientation="landscape"
+            android:taskAffinity="com.hamad.tvhome.weather" />
+
         <activity android:name=".system.ButtonsActivity" android:process=":system"
             android:exported="false" android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
 
@@ -102,6 +113,21 @@
             <meta-data
                 android:name="android.service.dream"
                 android:resource="@xml/aerial_dream" />
+        </service>
+
+        <!-- Weather screen saver: live sky for the real weather and time, with floating widgets. -->
+        <service
+            android:name=".ambient.AmbientDreamService"
+            android:exported="true"
+            android:label="Weather"
+            android:permission="android.permission.BIND_DREAM_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.dreams.DreamService" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.dream"
+                android:resource="@xml/ambient_dream" />
         </service>
 
         <!-- Prayer-times dashboard screen saver (Baghdad, Jafari) with weather and BTC. -->

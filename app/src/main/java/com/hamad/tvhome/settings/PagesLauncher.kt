@@ -1,11 +1,15 @@
 package com.hamad.tvhome.settings
 
+import com.hamad.tvhome.Streamer
+
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import com.hamad.tvhome.R
+import com.hamad.tvhome.ambient.AmbientWidget
 import com.hamad.tvhome.prefs.LauncherSettings
+import com.hamad.tvhome.weather.WeatherCities
 import java.util.Locale
 
 private val TIMEOUT_MINUTES = listOf(2, 5, 10, 15, 30)
@@ -44,6 +48,16 @@ internal fun appPage(c: SettingsController, p: LauncherSettings, pkg: String): P
         app?.let { Art.Tile(it.tile) } ?: Art.AppGrid,
         listOfNotNull(
             app?.let { Item("open", c.s(R.string.settings_app_open), onClick = { c.open(Intent(it.launchIntent)) }) },
+            Item(
+                "stream",
+                "Play movies in this app",
+                c.onOff(Streamer.savedPackage(c.context) == pkg),
+                footer = "Movies on Home open here and the title is searched for you.",
+                onClick = {
+                    Streamer.setPackage(c.context, if (Streamer.savedPackage(c.context) == pkg) null else pkg)
+                    c.refresh()
+                },
+            ),
             Item(
                 "hide",
                 c.s(R.string.settings_app_hide),
@@ -106,9 +120,28 @@ internal fun videoAudioPage(c: SettingsController, p: LauncherSettings): PageSpe
     )
 }
 
-/** System screen-saver settings: Android's own screen, or Google TV's "ambient" one. */
-private fun SettingsController.dreamSettings(): Intent? =
-    firstResolvable(Intent(Settings.ACTION_DREAM_SETTINGS), Intent("com.google.android.tv.settings.ambient"))
+/** Every known way into the system screen-saver screen, tried in order (TV builds differ a lot). */
+private fun dreamSettingsCandidates(): Array<Intent> = arrayOf(
+    Intent(Settings.ACTION_DREAM_SETTINGS),
+    Intent("com.google.android.tv.settings.ambient"),
+    Intent().setClassName("com.android.tv.settings", "com.android.tv.settings.device.display.daydream.DaydreamActivity"),
+    Intent().setClassName("com.android.tv.settings", "com.android.tv.settings.device.display.DisplayActivity"),
+    Intent().setClassName("com.google.android.tv.settings", "com.google.android.tv.settings.device.display.daydream.DaydreamActivity"),
+    Intent(Settings.ACTION_DISPLAY_SETTINGS),
+    Intent(Settings.ACTION_SETTINGS),
+)
+
+/** Shown when Android won't let the launcher change the screen saver itself. */
+private fun needsSystemAlert(c: SettingsController, what: String, choice: String, intents: Array<Intent>) = AlertSpec(
+    title = "Set $what in Android Settings",
+    message = "Android only lets its own Settings change the $what on this TV. Pick \"$choice\" there.\n\n" +
+        "To change it right here next time, run once from a computer:\n" +
+        "adb shell pm grant ${c.context.packageName} android.permission.WRITE_SECURE_SETTINGS",
+    buttons = listOf(
+        AlertButton("Open Settings") { c.openFirst(*intents) },
+        AlertButton(c.s(R.string.settings_cancel)),
+    ),
+)
 
 internal fun screenSaverPage(c: SettingsController, p: LauncherSettings): PageSpec {
     val i = c.info
@@ -119,26 +152,22 @@ internal fun screenSaverPage(c: SettingsController, p: LauncherSettings): PageSp
         // A configured dream that is no longer installed never starts: report it as none.
         else -> i.dreamLabel(current) ?: c.s(R.string.settings_none)
     }
-    val typeAction: (() -> Unit)? = when {
-        i.canWriteSecure() -> ({ c.push(Dest.ScreenSaverType) })
-        else -> c.dreamSettings()?.let { { c.open(it) } }
-    }
-    val startAction: (() -> Unit)? = when {
-        i.canWriteSystem() -> ({ c.push(Dest.StartAfter) })
-        else -> (c.dreamSettings() ?: manageWriteSettings(c.context).takeIf(c::resolves))?.let { { c.open(it) } }
-    }
+    // Both rows always open their own list; a choice Android won't let us save falls back to
+    // the system screen (see the pages). They used to do nothing when no system screen resolved.
+    val typeAction: () -> Unit = { c.push(Dest.ScreenSaverType) }
+    val startAction: () -> Unit = { c.push(Dest.StartAfter) }
     val preview = Intent(Intent.ACTION_MAIN).setComponent(SOMNAMBULATOR).takeIf { current != null && c.resolves(it) }
     return PageSpec(
         c.s(R.string.settings_screen_saver),
         Art.Landscape,
         listOfNotNull(
-            Item("type", c.s(R.string.settings_type), typeLabel, chevron = typeAction != null, footer = c.s(R.string.settings_type_footer), onClick = typeAction),
+            Item("type", c.s(R.string.settings_type), typeLabel, chevron = true, footer = c.s(R.string.settings_type_footer), onClick = typeAction),
             i.screenOffTimeoutMs()?.let {
                 Item(
                     "start",
                     c.s(R.string.settings_start_after),
                     timeoutLabel(c, it),
-                    chevron = startAction != null,
+                    chevron = true,
                     footer = c.s(R.string.settings_start_after_footer),
                     onClick = startAction,
                 )
@@ -171,30 +200,95 @@ internal fun screenSaverPage(c: SettingsController, p: LauncherSettings): PageSp
                 footer = c.s(R.string.settings_4k_footer),
                 onClick = { c.prefs.update { it.copy(aerialQuality4k = !it.aerialQuality4k) } },
             ),
+            Header("h.weather", "Weather Screen Saver"),
+            Item(
+                "wcity",
+                "City",
+                WeatherCities.byId(p.weatherCity).name,
+                chevron = true,
+                footer = "Used by the Home weather pill, the Weather screen and the Weather screen saver.",
+                onClick = { c.push(Dest.WeatherCity) },
+            ),
+            Item(
+                "wwidgets",
+                "Widgets",
+                "${AmbientWidget.entries.count { it.id !in p.ambientHidden }} of ${AmbientWidget.entries.size}",
+                chevron = true,
+                footer = "Choose which of the ten floating widgets appear. Pick Weather as the screen saver type to see them.",
+                onClick = { c.push(Dest.ScreenSaverWidgets) },
+            ),
         ),
     )
 }
+
+/** The ten floating widgets, each switched on or off. */
+internal fun screenSaverWidgetsPage(c: SettingsController, p: LauncherSettings): PageSpec = PageSpec(
+    "Widgets",
+    Art.Landscape,
+    AmbientWidget.entries.map { w ->
+        val on = w.id !in p.ambientHidden
+        Item(
+            "w:${w.id}",
+            w.title,
+            c.onOff(on),
+            footer = w.blurb,
+            onClick = {
+                c.prefs.update {
+                    it.copy(ambientHidden = if (on) it.ambientHidden + w.id else it.ambientHidden - w.id)
+                }
+            },
+        )
+    },
+)
+
+internal fun weatherCityPage(c: SettingsController, p: LauncherSettings): PageSpec = PageSpec(
+    "City",
+    Art.Landscape,
+    WeatherCities.all.map { city ->
+        Item(
+            "c:${city.id}",
+            city.name,
+            checked = city.id == p.weatherCity,
+            onClick = {
+                c.prefs.update { it.copy(weatherCity = city.id) }
+                c.pop()
+            },
+        )
+    },
+)
 
 internal fun screenSaverTypePage(c: SettingsController): PageSpec {
     val i = c.info
     val current = i.currentDream()?.takeIf { i.screensaverEnabled() }
     val dreams = i.dreams()
+    val ours = c.context.packageName
+    // This launcher's own screen savers first, then the rest alphabetically.
+    val sorted = dreams.sortedBy { if (it.component.packageName == ours) 0 else 1 }
     return PageSpec(
         c.s(R.string.settings_type),
         Art.Landscape,
-        dreams.map { d ->
+        sorted.map { d ->
             val label = if (d.component == i.aerialComponent) c.s(R.string.settings_aerial) else d.label
             Item(
                 "dream:${d.component.flattenToShortString()}",
                 label,
                 checked = d.component == current,
                 onClick = {
-                    i.setDream(d.component)
-                    c.refresh()
-                    c.pop()
+                    if (i.canWriteSecure() && i.setDream(d.component)) {
+                        c.refresh()
+                        c.pop()
+                    } else {
+                        c.alert = needsSystemAlert(c, "screen saver", label, dreamSettingsCandidates())
+                    }
                 },
             )
-        },
+        } + Item(
+            "system",
+            "Android Screen Saver Settings",
+            chevron = true,
+            footer = if (i.canWriteSecure()) null else "This TV may need its own Settings to switch screen savers.",
+            onClick = { c.openFirst(*dreamSettingsCandidates()) },
+        ),
     )
 }
 
@@ -210,9 +304,13 @@ internal fun startAfterPage(c: SettingsController): PageSpec {
                 timeoutLabel(c, ms),
                 checked = ms == current,
                 onClick = {
-                    c.info.setScreenOffTimeout(ms)
-                    c.refresh()
-                    c.pop()
+                    if (c.info.canWriteSystem() && c.info.setScreenOffTimeout(ms)) {
+                        c.refresh()
+                        c.pop()
+                    } else {
+                        // Ask once for "Modify system settings"; fall back to the system screen.
+                        c.openFirst(manageWriteSettings(c.context), *dreamSettingsCandidates())
+                    }
                 },
             )
         },
@@ -238,6 +336,22 @@ internal fun homeScreenPage(c: SettingsController, p: LauncherSettings): PageSpe
             chevron = true,
             footer = c.s(R.string.settings_region_footer),
             onClick = { c.push(Dest.Region) },
+        ),
+        Header("h.play", "Playing movies"),
+        Item(
+            "streamapp",
+            "Play movies in",
+            Streamer.pick(c.context, c.apps.orEmpty())?.label ?: c.s(R.string.settings_none),
+            chevron = true,
+            footer = "Every movie you pick on Home opens in this app. Castle is chosen automatically if installed.",
+            onClick = { c.push(Dest.StreamApp) },
+        ),
+        Item(
+            "autosearch",
+            "Search for me",
+            c.onOff(Streamer.autoSearch(c.context)),
+            footer = "Presses Search in that app and types the title. Needs the Quick Menu accessibility service.",
+            onClick = { Streamer.setAutoSearch(c.context, !Streamer.autoSearch(c.context)); c.refresh() },
         ),
         Header("h.layout", c.s(R.string.settings_header_layout)),
         Item(
@@ -274,6 +388,34 @@ private fun resetAlert(c: SettingsController) = AlertSpec(
     ),
     focusIndex = 1,
 )
+
+/** Pick the one app every movie opens in. */
+internal fun streamAppPage(c: SettingsController): PageSpec {
+    val current = Streamer.pick(c.context, c.apps.orEmpty())?.packageName
+    val apps = c.apps.orEmpty().sortedWith(
+        compareByDescending<com.hamad.tvhome.AppEntry> { it.packageName == current }
+            .thenByDescending { it.label.contains("castle", ignoreCase = true) }
+            .thenBy { it.label.lowercase() },
+    )
+    return PageSpec(
+        "Play movies in",
+        Art.AppGrid,
+        if (apps.isEmpty()) listOf(Note("none", c.s(R.string.settings_apps_loading)))
+        else apps.map { app ->
+            Item(
+                "stream:${app.packageName}",
+                app.label,
+                checked = app.packageName == current,
+                icon = app.tile,
+                onClick = {
+                    Streamer.setPackage(c.context, app.packageName)
+                    c.refresh()
+                    c.pop()
+                },
+            )
+        },
+    )
+}
 
 internal fun regionPage(c: SettingsController, p: LauncherSettings): PageSpec {
     val codes = (REGIONS + p.contentRegion).distinct().sortedBy { countryName(it) }

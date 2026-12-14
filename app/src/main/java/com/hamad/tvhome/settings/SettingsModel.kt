@@ -32,11 +32,14 @@ internal sealed class Dest(val key: String) {
     data object About : Dest("about")
     data object Remotes : Dest("remotes")
     data object Apps : Dest("apps")
+    data object StreamApp : Dest("streamapp")
     data class App(val pkg: String) : Dest("app:$pkg")
     data object VideoAudio : Dest("video")
     data object ScreenSaver : Dest("screensaver")
     data object ScreenSaverType : Dest("screensaver.type")
     data object StartAfter : Dest("screensaver.start")
+    data object ScreenSaverWidgets : Dest("screensaver.widgets")
+    data object WeatherCity : Dest("screensaver.city")
     data object Network : Dest("network")
     data object HomeScreen : Dest("home")
     data object Region : Dest("home.region")
@@ -46,7 +49,7 @@ internal sealed class Dest(val key: String) {
         private val fixed by lazy {
             listOf(
                 Root, General, About, Remotes, Apps, VideoAudio, ScreenSaver, ScreenSaverType,
-                StartAfter, Network, HomeScreen, Region, System,
+                StartAfter, ScreenSaverWidgets, WeatherCity, Network, HomeScreen, Region, System,
             ).associateBy { it.key }
         }
 
@@ -196,6 +199,24 @@ internal class SettingsController(val context: Context, private val scope: Corou
 
     fun refresh() {
         tick++
+    }
+
+    /**
+     * Starts the first of [intents] the box actually opens. Unlike [open], it never pre-checks
+     * with the package manager (TV builds often hide their settings activities from queries) and
+     * only shows "isn't available" after every candidate failed. Returns true if one started.
+     */
+    fun openFirst(vararg intents: Intent): Boolean {
+        for (intent in intents) {
+            try {
+                context.startActivity(Intent(intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                return true
+            } catch (e: Exception) {
+                Log.w(TAG, "Cannot start $intent", e)
+            }
+        }
+        Toast.makeText(context, R.string.settings_cant_open, Toast.LENGTH_SHORT).show()
+        return false
     }
 
     private companion object {

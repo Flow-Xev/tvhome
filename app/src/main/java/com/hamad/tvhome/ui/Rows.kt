@@ -123,7 +123,7 @@ private fun rowNear(page: TabPage, index: Int) =
     remember(page, index) { derivedStateOf { abs(page.row.coerceAtLeast(0) - index) <= IMAGE_ROWS_AHEAD } }
 
 @Composable
-private fun RowFrame(heading: String, kind: RowKind, content: @Composable () -> Unit) {
+private fun RowFrame(heading: String, kind: RowKind, titleGap: Dp = HomeDims.RowTitleGap, content: @Composable () -> Unit) {
     Column(Modifier.fillMaxWidth().height(HomeDims.rowHeight(kind.cardH))) {
         BasicText(
             heading,
@@ -131,7 +131,7 @@ private fun RowFrame(heading: String, kind: RowKind, content: @Composable () -> 
             maxLines = 1,
             modifier = Modifier.padding(start = TvDims.SafeH).height(HomeDims.RowTitleH),
         )
-        Spacer(Modifier.height(HomeDims.RowTitleGap))
+        Spacer(Modifier.height(titleGap))
         content()
     }
 }
@@ -157,11 +157,12 @@ private fun AppsRow(vm: HomeViewModel, page: TabPage) {
     val state = rememberLazyListState()
     val apps = vm.apps
     FollowFocus(state, col, apps.size, RowKind.Apps.columns)
-    RowFrame("Your Apps", RowKind.Apps) {
+    RowFrame("Your Apps", RowKind.Apps, titleGap = 8.dp) {
         LazyRow(
             state = state,
             userScrollEnabled = false,
-            contentPadding = PaddingValues(horizontal = TvDims.SafeH),
+            // Room above and below so a focused (scaled-up) icon is never clipped by the list.
+            contentPadding = PaddingValues(start = TvDims.SafeH, end = TvDims.SafeH, top = 5.dp),
             horizontalArrangement = Arrangement.spacedBy(HomeDims.Gap),
         ) {
             itemsIndexed(apps, key = { _, a -> a.key }) { i, app ->

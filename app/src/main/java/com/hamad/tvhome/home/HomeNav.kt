@@ -13,6 +13,15 @@ object Bar {
     const val SETTINGS = 5
     const val COUNT = 6
 
+    /** The weather pill at the top-left. Not part of the bar: Left from Search reaches it. */
+    const val WEATHER = 6
+
+    /** The Wi-Fi pill at the top-right. Not part of the bar: Right from Settings reaches it. */
+    const val STATUS = 7
+
+    /** The Bluetooth pill, right of the Wi-Fi pill: Right from Wi-Fi reaches it. */
+    const val BLUETOOTH = 8
+
     fun slotOf(tab: Tab): Int = tab.ordinal + 1
     fun tabAt(slot: Int): Tab? = Tab.entries.getOrNull(slot - 1)
 }
