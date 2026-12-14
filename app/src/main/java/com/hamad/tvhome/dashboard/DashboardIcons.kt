@@ -50,6 +50,7 @@ object GlyphColors {
 @Composable
 fun GlyphIcon(glyph: Glyph, size: Dp, color: Color = Color.White, modifier: Modifier = Modifier) {
     Canvas(modifier.size(size)) {
+        if (WeatherArt.draw(this, glyph)) return@Canvas
         val stroke = Stroke(width = this.size.minDimension * 0.085f, cap = StrokeCap.Round)
         val cloud = GlyphColors.Cloud
         when (glyph) {

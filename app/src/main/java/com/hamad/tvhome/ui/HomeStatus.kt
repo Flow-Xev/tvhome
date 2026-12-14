@@ -32,6 +32,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hamad.tvhome.HomeViewModel
 import com.hamad.tvhome.R
+import com.hamad.tvhome.dashboard.Glyph
 import com.hamad.tvhome.dashboard.GlyphIcon
 import com.hamad.tvhome.dashboard.weatherGlyph
 import com.hamad.tvhome.design.LiquidGlass.glass
@@ -69,7 +70,8 @@ fun HomeStatus(vm: HomeViewModel, modifier: Modifier = Modifier) {
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Clock()
-            vm.weather?.let { WeatherPill(vm, it) }
+            val wx = vm.weather
+            if (wx != null) WeatherPill(vm, wx) else WeatherPillLoading(vm)
         }
         Row(
             Modifier
@@ -138,12 +140,12 @@ private fun WeatherThumb(w: WeatherSnapshot) {
     }
     Box(
         Modifier
-            .size(26.dp)
+            .size(30.dp)
             .clip(CircleShape)
             .background(Brush.verticalGradient(listOf(colors.top, colors.mid, colors.bottom))),
         contentAlignment = Alignment.Center,
     ) {
-        GlyphIcon(weatherGlyph(w.code, w.isDay), 22.dp)
+        GlyphIcon(weatherGlyph(w.code, w.isDay), 26.dp)
     }
 }
 
@@ -193,4 +195,21 @@ private fun StatusGlyph(drawable: Int, alpha: Float) {
         modifier = Modifier.size(HomeDims.BarGlyph + 2.dp),
         colorFilter = ColorFilter.tint(Color.White.copy(alpha = alpha)),
     )
+}
+
+/** Shown until the first forecast lands (or when offline), so the weather pill never vanishes. */
+@Composable
+private fun WeatherPillLoading(vm: HomeViewModel) {
+    Row(
+        Modifier
+            .height(HomeDims.BarH)
+            .glass(TvShapes.Capsule, intensity = 0.35f, refraction = 10.dp, blurRadius = 5.dp)
+            .pointerInput(vm) { detectTapGestures { vm.openWeather() } }
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        GlyphIcon(Glyph.PartlyCloudy, 24.dp)
+        BasicText("--\u00B0", style = Type.BarLabel, maxLines = 1)
+    }
 }
