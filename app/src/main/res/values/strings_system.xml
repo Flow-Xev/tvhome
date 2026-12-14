@@ -15,4 +15,13 @@
     <!-- App Switcher -->
     <string name="sys_switcher_home">Home</string>
     <string name="sys_cc_buttons">Buttons</string>
+    <string name="sys_cc_cursor">Mouse Cursor</string>
+    <string name="sys_cc_display">Display</string>
+    <string name="sys_cc_home">Home</string>
+    <string name="sys_cc_media">Now Playing</string>
+    <string name="sys_cc_mute">Mute</string>
+    <string name="sys_cc_ram">Free Up Memory</string>
+    <string name="sys_cc_recents">Recent Apps</string>
+    <string name="sys_cc_switcher">App Switcher</string>
+    <string name="sys_cc_timer">Sleep Timer</string>
 </resources>
