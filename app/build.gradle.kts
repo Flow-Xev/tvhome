@@ -76,7 +76,7 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")
     // Real Liquid Glass: refraction (lens), blur and vibrancy of what is behind (Android 12+/13+).
-    implementation("io.github.kyant0:backdrop:2.0.2")
+    implementation("io.github.kyant0:backdrop:1.0.6")
     implementation("androidx.media3:media3-exoplayer:1.8.0")
     implementation("androidx.media3:media3-ui:1.8.0")
     implementation("io.coil-kt.coil3:coil-compose:3.3.0")
