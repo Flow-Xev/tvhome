@@ -21,6 +21,7 @@ import com.hamad.tvhome.home.Tab
 import com.hamad.tvhome.home.TabPage
 import com.hamad.tvhome.home.Title
 import com.hamad.tvhome.home.Zone
+import com.hamad.tvhome.player.PlayerLauncher
 import com.hamad.tvhome.prefs.LauncherPrefs
 import com.hamad.tvhome.prefs.LauncherSettings
 import com.hamad.tvhome.search.SearchActivity
@@ -82,6 +83,8 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var autoplay by mutableStateOf(true)
         private set
+    var heroIntervalMs by mutableStateOf(8_000L)
+        private set
     /** Bumped on every key press; the UI's inactivity dim restarts from it. */
     var inputSeq by mutableIntStateOf(0)
         private set
@@ -100,6 +103,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         autoplay = settings.topShelfAutoplay
+        heroIntervalMs = settings.heroIntervalSec.coerceIn(3, 120) * 1000L
         pages.getValue(Tab.Home).row = Zone.HERO
         reload()
         viewModelScope.launch { prefs.state.collect(::applySettings) }
@@ -116,14 +120,30 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** When Home was last left; coming back after a while (or the TV waking) brings a new lineup. */
+    private var pausedAt = 0L
+
     fun onResume() {
         resumed = true
         applySettings(prefs.state.value)
+        val away = if (pausedAt == 0L) 0L else System.currentTimeMillis() - pausedAt
+        if (away >= FRESH_AFTER_MS && allApps.isNotEmpty()) refreshLineup()
         // Offline at boot: try again whenever Home comes back.
         if (allApps.isNotEmpty()) Tab.entries.forEach { if (isEmpty(pages.getValue(it))) ensureContent(it) }
     }
 
+    /** New hero picks and rows for every content tab; the old ones stay until the new ones land. */
+    fun refreshLineup() {
+        for (t in listOf(Tab.Home, Tab.Movies, Tab.Shows)) {
+            loads[t]?.cancel()
+            loads.remove(t)
+            pages.getValue(t).heroPage = 0
+            ensureContent(t, force = true)
+        }
+    }
+
     fun onPause() {
+        pausedAt = System.currentTimeMillis()
         resumed = false
     }
 
@@ -133,6 +153,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         val prev = settings
         settings = next
         autoplay = next.topShelfAutoplay
+        heroIntervalMs = next.heroIntervalSec.coerceIn(3, 120) * 1000L
         if (next.hiddenApps != prev.hiddenApps) publishApps()
         if (next.contentRegion != region) {
             region = next.contentRegion
@@ -392,8 +413,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
                 if (p.hero.isEmpty()) return nudge(dir)
                 val next = ShelfNav.move(ShelfCursor(p.heroPage, p.heroButton), p.hero.size, dir)
                     ?: return nudge(dir)
-                // Paging by hand ends autoplay until focus leaves the hero (HIG: "until focused").
-                if (next.page != p.heroPage) p.autoAdvances = p.hero.size
+                // Paging by hand restarts the auto-rotate timer (the effect is keyed on heroPage).
                 p.heroPage = next.page
                 p.heroButton = next.button
                 tick()
@@ -509,6 +529,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Play opens the streaming app it's featured on, else one that carries it, else its trailer. */
     private fun play(item: HeroItem) {
+        PlayerLauncher.prepare(getApplication(), item.title.name, item.title.meta)?.let { return launch(KEY_PLAY, it) }
         installedApp(item.providerPackage)?.let { return launch(KEY_PLAY, it.launchIntent) }
         pressedKey = KEY_PLAY
         viewModelScope.launch {
@@ -619,6 +640,8 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     companion object {
+        /** Away from Home this long (or the TV slept) → a fresh hero and rows. */
+        const val FRESH_AFTER_MS = 30_000L
         const val APPS_ROW = "apps"
         const val KEY_PLAY = "hero:play"
         const val KEY_MORE_INFO = "hero:info"

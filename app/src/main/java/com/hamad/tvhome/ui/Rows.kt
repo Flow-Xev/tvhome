@@ -229,7 +229,8 @@ private fun TitleCard(vm: HomeViewModel, title: Title, kind: RowKind, focused: B
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .padding(top = 10.dp)
-                .graphicsLayer { alpha = m.lift.value.coerceIn(0f, 1f) },
+                // Always readable; the focused card's name brightens fully.
+                .graphicsLayer { alpha = 0.72f + 0.28f * m.lift.value.coerceIn(0f, 1f) },
         )
     }
 }

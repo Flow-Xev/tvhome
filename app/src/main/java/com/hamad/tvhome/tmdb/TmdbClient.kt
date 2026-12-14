@@ -62,6 +62,13 @@ class TmdbClient private constructor(context: Context) {
     suspend fun trending(mediaType: String = "all", window: String = "week"): List<TmdbItem> =
         if (mediaType == "all") mixed("top") else catalog(mediaType, "top")
 
+    /**
+     * Any Cinemeta catalogue page: [catalogId] is top, imdbRating or year; [extra] like
+     * "genre=Action&skip=50" (year catalogue: "genre=2025").
+     */
+    suspend fun browse(mediaType: String, catalogId: String, extra: String? = null): List<TmdbItem> =
+        catalog(mediaType, catalogId, extra)
+
     /** Not available without a key-based provider; rows that use it are dropped. */
     @Suppress("UNUSED_PARAMETER")
     suspend fun onProvider(providerId: Int, mediaType: String, region: String): List<TmdbItem> = emptyList()

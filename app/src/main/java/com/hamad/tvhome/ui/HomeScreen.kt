@@ -1,5 +1,9 @@
 package com.hamad.tvhome.ui
 
+import com.hamad.tvhome.design.LocalGlassBackdrop
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import android.view.KeyEvent
@@ -103,16 +107,18 @@ fun HomeScreen(vm: HomeViewModel) {
             .focusable()
             .onPreviewKeyEvent { keys.handle(it.nativeKeyEvent) },
     ) {
-        HeroBackdrop(vm, page, scroll)
-        CompositionLocalProvider(LocalIdle provides { idle.value }) {
+        val glassBackdrop = rememberLayerBackdrop()
+        // The artwork layer is recorded once and refracted by every glass surface drawn over it.
+        Box(Modifier.fillMaxSize().layerBackdrop(glassBackdrop)) { HeroBackdrop(vm, page, scroll) }
+        CompositionLocalProvider(LocalIdle provides { idle.value }, LocalGlassBackdrop provides glassBackdrop) {
             for (tab in Tab.entries) {
                 if (tab !in composed) continue
                 key(tab) {
                     PageLayer(vm, vm.pages.getValue(tab), scrolls.getValue(tab), { tab == shownTab }, contentAlpha)
                 }
             }
+            TabBar(vm, barShown)
         }
-        TabBar(vm, barShown)
         EditHint(vm)
         ActionSheetOverlay(vm.sheet)
         HeroAutoplay(vm, page)
@@ -216,18 +222,18 @@ private fun HeroBackdrop(vm: HomeViewModel, page: TabPage, scroll: Animatable<Fl
     }
 }
 
-/** While the hero or bar has focus the carousel pages itself every ~8 s, for one loop at most. */
+/** While the hero or bar has focus the carousel keeps paging itself on the user's interval. */
 @Composable
 private fun HeroAutoplay(vm: HomeViewModel, page: TabPage) {
     val running by remember(page) {
         derivedStateOf {
             vm.autoplay && vm.resumed && vm.sheet == null && vm.tab == page.tab && page.row < 0 &&
-                page.hero.size > 1 && page.autoAdvances < page.hero.size
+                page.hero.size > 1
         }
     }
-    LaunchedEffect(page, page.heroPage, running) {
+    LaunchedEffect(page, page.heroPage, running, vm.heroIntervalMs) {
         if (!running) return@LaunchedEffect
-        delay(Motion.HERO_AUTOPLAY_MS)
+        delay(vm.heroIntervalMs)
         vm.autoAdvance()
     }
 }

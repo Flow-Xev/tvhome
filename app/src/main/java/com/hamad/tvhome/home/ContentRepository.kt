@@ -7,6 +7,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import java.util.Calendar
+import kotlin.random.Random
 
 /** A streaming service we can both query on TMDB and open on the box. */
 data class Provider(val tmdbId: Int, val name: String, val packageName: String)
@@ -40,9 +42,9 @@ class ContentRepository(private val tmdb: TmdbClient) {
 
     suspend fun hero(tab: Tab, region: String, installed: Set<String>): List<HeroItem> = safe {
         val picks = when (tab) {
-            Tab.Home -> homeHero(region, installed)
-            Tab.Movies -> tmdb.trending("movie").usable(HERO_COUNT).map { it to null }
-            Tab.Shows -> tmdb.trending("tv").usable(HERO_COUNT).map { it to null }
+            Tab.Home -> freshHero(listOf("movie", "tv"))
+            Tab.Movies -> freshHero(listOf("movie"))
+            Tab.Shows -> freshHero(listOf("tv"))
             Tab.Apps -> emptyList()
         }
         coroutineScope {
@@ -58,20 +60,36 @@ class ContentRepository(private val tmdb: TmdbClient) {
 
     // ── Hero ─────────────────────────────────────────────────────────────────────────────────
 
-    /** Trending titles interleaved with what's featured on the streaming apps actually installed. */
-    private suspend fun homeHero(region: String, installed: Set<String>): List<Pair<TmdbItem, Provider?>> =
-        coroutineScope {
-            val trending = async { tmdb.trending("all").usable(HERO_COUNT).map { it to null as Provider? } }
-            val featured = Providers.all.filter { it.packageName in installed }.map { p ->
-                async { providerTitles(p.tmdbId, region).usable(PICKS_PER_PROVIDER).map { it to p as Provider? } }
-            }
-            val picks = ShelfFormat.interleave(trending.await(), featured.awaitAll().flatten())
-            picks.distinctBy { (item, _) -> key(item) }.take(HERO_COUNT)
+    /**
+     * A different hero every time: a random mix of chart pages, genres, recent years and
+     * top-rated titles, shuffled, so opening the TV never shows the same lineup twice.
+     */
+    private suspend fun freshHero(types: List<String>): List<Pair<TmdbItem, Provider?>> = coroutineScope {
+        val rnd = Random(System.nanoTime())
+        val year = Calendar.getInstance().get(Calendar.YEAR)
+        val sources = types.flatMap { type ->
+            val genres = if (type == "movie") HERO_MOVIE_GENRES else HERO_TV_GENRES
+            listOf(
+                async { tmdb.browse(type, "top", "skip=" + listOf(0, 0, 50, 100).random(rnd)) },
+                async { tmdb.browse(type, "top", "genre=" + genres.random(rnd)) },
+                async { tmdb.browse(type, "top", "genre=" + genres.random(rnd) + "&skip=" + listOf(0, 50).random(rnd)) },
+                async { tmdb.browse(type, "year", "genre=" + (year - rnd.nextInt(0, 3))) },
+                async { tmdb.browse(type, "imdbRating", "skip=" + listOf(0, 50, 100, 150).random(rnd)) },
+            )
         }
+        val pool = sources.awaitAll().flatten()
+            .filter { it.backdropPath != null && it.overview.isNotBlank() }
+            .distinctBy(::key)
+            .shuffled(rnd)
+        // Lead with something popular, then mix in the rest.
+        pool.sortedByDescending { if (it.rating >= 7.0) rnd.nextFloat() + 0.5f else rnd.nextFloat() }
+            .take(HERO_COUNT)
+            .map { it to null }
+    }
 
     private suspend fun heroItem(item: TmdbItem, provider: Provider?): HeroItem = HeroItem(
         title = title(item),
-        attribution = provider?.let { "Featured on ${it.name}" } ?: "Trending",
+        attribution = provider?.let { "Featured on ${it.name}" } ?: "",
         logoUrl = TmdbClient.image(tmdb.logoPath(item), LOGO_SIZE),
         providerPackage = provider?.packageName,
     )
@@ -96,13 +114,20 @@ class ContentRepository(private val tmdb: TmdbClient) {
 
     private fun specs(tab: Tab, installed: Set<String>): List<RowSpec> = when (tab) {
         Tab.Home -> buildList {
+            val rnd = Random(System.nanoTime())
+            val year = Calendar.getInstance().get(Calendar.YEAR)
             add(RowSpec("home/trending", "Trending Now", CardStyle.Landscape) { tmdb.trending("all", "day") })
-            for (p in Providers.all.take(2)) {
-                if (p.packageName !in installed) continue
-                add(RowSpec("home/p${p.tmdbId}", "Top on ${p.name}", CardStyle.Landscape) { providerTitles(p.tmdbId, it) })
-            }
             add(RowSpec("home/movies", "Popular Movies", CardStyle.Poster) { tmdb.popular("movie") })
+            val mg = HERO_MOVIE_GENRES.shuffled(rnd).take(2)
+            val tg = HERO_TV_GENRES.shuffled(rnd).first()
+            add(RowSpec("home/new", "New in $year", CardStyle.Landscape) {
+                tmdb.browse("movie", "year", "genre=$year").ifEmpty { tmdb.browse("movie", "year", "genre=${year - 1}") }.shuffled(rnd)
+            })
             add(RowSpec("home/tv", "Popular TV Shows", CardStyle.Poster) { tmdb.popular("tv") })
+            add(RowSpec("home/g-${mg[0]}", "${mg[0]} Movies", CardStyle.Landscape) { tmdb.browse("movie", "top", "genre=${mg[0]}").shuffled(rnd) })
+            add(RowSpec("home/tg-$tg", "$tg Shows", CardStyle.Poster) { tmdb.browse("tv", "top", "genre=$tg").shuffled(rnd) })
+            add(RowSpec("home/g-${mg[1]}", "${mg[1]} Movies", CardStyle.Poster) { tmdb.browse("movie", "top", "genre=${mg[1]}").shuffled(rnd) })
+            add(RowSpec("home/rated", "Top Rated Movies", CardStyle.Landscape) { tmdb.topRated("movie") })
         }
         Tab.Movies -> listOf(
             RowSpec("movie/trending", "Trending Movies", CardStyle.Landscape) { tmdb.trending("movie", "day") },
@@ -166,7 +191,7 @@ class ContentRepository(private val tmdb: TmdbClient) {
     private companion object {
         const val TAG = "HomeContent"
         const val FALLBACK_REGION = "US"
-        const val HERO_COUNT = 8
+        const val HERO_COUNT = 10
         const val PICKS_PER_PROVIDER = 2
         const val ROW_MAX = 20
         const val ROW_MIN = 4
@@ -174,6 +199,14 @@ class ContentRepository(private val tmdb: TmdbClient) {
         const val CARD_SIZE = "w780"
         const val POSTER_SIZE = "w342"
         const val LOGO_SIZE = "w500"
+
+        val HERO_MOVIE_GENRES = listOf(
+            "Action", "Adventure", "Animation", "Comedy", "Crime", "Drama", "Fantasy",
+            "Horror", "Mystery", "Romance", "Sci-Fi", "Thriller", "Family",
+        )
+        val HERO_TV_GENRES = listOf(
+            "Action", "Animation", "Comedy", "Crime", "Drama", "Fantasy", "Mystery", "Sci-Fi", "Thriller",
+        )
 
         val MOVIE_GENRES = listOf(
             Genre(28, "Action"),

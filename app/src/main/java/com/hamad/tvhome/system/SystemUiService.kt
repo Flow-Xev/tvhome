@@ -59,6 +59,17 @@ class SystemUiService : AccessibilityService() {
     )
 
     private val buttons by lazy { RemoteButtons(this) }
+    private val searcher by lazy { AutoSearcher(this, main) }
+    private val sleepTimer = Runnable { controls.sleepNow() }
+
+    private val autoSearchReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val pkg = intent.getStringExtra(com.hamad.tvhome.player.PlayerLauncher.EXTRA_PACKAGE) ?: return
+            val query = intent.getStringExtra(com.hamad.tvhome.player.PlayerLauncher.EXTRA_QUERY) ?: return
+            val submit = intent.getBooleanExtra(com.hamad.tvhome.player.PlayerLauncher.EXTRA_SUBMIT, true)
+            searcher.arm(pkg, query, submit)
+        }
+    }
     private val mouse by lazy { MouseCursor(this) }
     private var holdTask: Runnable? = null
     private var heldFired = false
@@ -94,6 +105,16 @@ class SystemUiService : AccessibilityService() {
             addDataScheme("package")
         }
         ContextCompat.registerReceiver(this, packageReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        ContextCompat.registerReceiver(
+            this,
+            autoSearchReceiver,
+            IntentFilter(com.hamad.tvhome.player.PlayerLauncher.ACTION_AUTO_SEARCH),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        controls.onSleepTimer = { at ->
+            main.removeCallbacks(sleepTimer)
+            if (at > 0L) main.postAtTime(sleepTimer, at)
+        }
     }
 
     override fun onDestroy() {
@@ -102,6 +123,9 @@ class SystemUiService : AccessibilityService() {
         mouse.hide()
         holdTask?.let(main::removeCallbacks)
         runCatching { unregisterReceiver(packageReceiver) }
+        runCatching { unregisterReceiver(autoSearchReceiver) }
+        searcher.cancel()
+        main.removeCallbacks(sleepTimer)
         scope.cancel()
         super.onDestroy()
     }
@@ -117,7 +141,9 @@ class SystemUiService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        if (event == null) return
+        if (searcher.active) searcher.onEvent(event)
+        if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString() ?: return
         if (pkg == packageName || pkg in TRANSIENT_PACKAGES) return
         session.removeAll { it.packageName == pkg }
@@ -191,19 +217,19 @@ class SystemUiService : AccessibilityService() {
                 holdTask?.let(main::removeCallbacks)
                 holdTask = null
                 if (hold != RemoteAction.None) {
-                    holdTask = Runnable { heldFired = true; swallowUps += code; run(hold) }
+                    holdTask = Runnable { heldFired = true; swallowUps += code; run(hold, code, true) }
                         .also { main.postDelayed(it, HomeKeyRouter.LONG_PRESS_MS) }
                 }
             }
         } else {
             holdTask?.let(main::removeCallbacks)
             holdTask = null
-            if (!heldFired && !event.isCanceled) run(press)
+            if (!heldFired && !event.isCanceled) run(press, code, false)
         }
         return true
     }
 
-    private fun run(action: RemoteAction) {
+    private fun run(action: RemoteAction, code: Int = 0, hold: Boolean = false) {
         if (action != RemoteAction.Mouse && action != RemoteAction.Back && action != RemoteAction.None) mouse.hide()
         when (action) {
             RemoteAction.None -> Unit
@@ -217,7 +243,20 @@ class SystemUiService : AccessibilityService() {
             RemoteAction.Back -> performGlobalAction(GLOBAL_ACTION_BACK)
             RemoteAction.Search -> controls.perform(CcKind.Search)
             RemoteAction.Settings -> controls.perform(CcKind.Settings)
+            RemoteAction.OpenApp -> openApp(buttons.app(code, hold))
+            RemoteAction.PlayPause -> controls.media(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+            RemoteAction.Mute -> say(if (controls.toggleMute()) "Muted" else "Sound on")
+            RemoteAction.Sleep -> controls.perform(CcKind.Sleep)
+            RemoteAction.ScreenSaver -> controls.perform(CcKind.ScreenSaver)
         }
+    }
+
+    private fun openApp(pkg: String?) {
+        if (pkg == null) return say("No app chosen for this button")
+        val intent = (packageManager.getLeanbackLaunchIntentForPackage(pkg) ?: packageManager.getLaunchIntentForPackage(pkg))
+            ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            ?: return say("That app isn't installed anymore")
+        runCatching { startActivity(intent) }.onFailure { Log.w(TAG, "Cannot open $pkg", it) }
     }
 
     private fun say(text: String) = android.widget.Toast.makeText(this, text, android.widget.Toast.LENGTH_SHORT).show()
@@ -284,8 +323,29 @@ class SystemUiService : AccessibilityService() {
 
     private fun showControlCenter() {
         mouse.hide()
+        val recents = mutableStateOf<List<AppEntry>>(emptyList())
+        val pending = catalogAsync()
+        val sessionSnapshot = session.toList()
+        val dismissedSnapshot = dismissedAt.toMap()
+        scope.launch {
+            val entries = runCatching { pending.await() }.getOrDefault(emptyList())
+            recents.value = withContext(Dispatchers.IO) {
+                buildCards(entries, sessionSnapshot, dismissedSnapshot)
+                    .filterIsInstance<SwitcherCard.App>().map { it.entry }.take(RECENT_COUNT)
+            }
+        }
         showOverlay { state ->
-            ControlCenter(state, controls) { kind -> onControlSelected(kind) }
+            ControlCenter(
+                state = state,
+                controls = controls,
+                recents = recents.value,
+                onOpenApp = { entry ->
+                    runCatching { startActivity(entry.launchIntent) }
+                        .onFailure { Log.w(TAG, "Cannot open ${entry.packageName}", it) }
+                    closeOverlay()
+                },
+                onSelect = { kind -> onControlSelected(kind) },
+            )
         }
     }
 
@@ -295,6 +355,19 @@ class SystemUiService : AccessibilityService() {
             CcKind.Sleep, CcKind.ScreenSaver -> {
                 dismissOverlayNow()
                 controls.perform(kind)
+            }
+            CcKind.Cursor -> {
+                dismissOverlayNow()
+                mouse.toggle(buttons.largeCursor)
+                say(if (mouse.active) "Cursor mode. Hold Home for Control Center to turn it off." else "Normal mode")
+            }
+            CcKind.Switcher -> {
+                dismissOverlayNow()
+                main.post { showSwitcher() }
+            }
+            CcKind.Home -> {
+                dismissOverlayNow()
+                goHome()
             }
             else -> {
                 controls.perform(kind)
@@ -369,6 +442,7 @@ class SystemUiService : AccessibilityService() {
         const val TAG = "SystemUi"
         const val PASS_HOME_MS = 500L
         const val SESSION_LIMIT = 30
+        const val RECENT_COUNT = 5
         val CLOSE_KEYS = setOf(KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE)
         val OWNED_KEYS = setOf(
             KeyEvent.KEYCODE_DPAD_UP,

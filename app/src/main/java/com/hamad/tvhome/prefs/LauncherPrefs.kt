@@ -21,7 +21,21 @@ data class LauncherSettings(
     val aerialShowPrayerTimes: Boolean = true,
     val aerialQuality4k: Boolean = false,
     val clickSounds: Boolean = true,
-)
+    /** Package of the app Play opens (e.g. Castle). null = auto-detect, TRAILER_ONLY = YouTube trailer. */
+    val playerPackage: String? = null,
+    /** Type the title into the player's search box (needs the accessibility service). */
+    val autoSearch: Boolean = true,
+    /** Press the keyboard's search/enter key after typing. */
+    val autoSubmit: Boolean = true,
+    /** Add the release year to the search text. */
+    val searchWithYear: Boolean = false,
+    /** Seconds between automatic hero changes on Home. */
+    val heroIntervalSec: Int = 8,
+) {
+    companion object {
+        const val TRAILER_ONLY = "__trailer__"
+    }
+}
 
 class LauncherPrefs private constructor(context: Context) {
     private val prefs: SharedPreferences = context.getSharedPreferences("launcher", Context.MODE_PRIVATE)
@@ -39,6 +53,11 @@ class LauncherPrefs private constructor(context: Context) {
             .putBoolean(K_AERIAL_PRAYER, next.aerialShowPrayerTimes)
             .putBoolean(K_AERIAL_4K, next.aerialQuality4k)
             .putBoolean(K_CLICKS, next.clickSounds)
+            .putString(K_PLAYER, next.playerPackage)
+            .putBoolean(K_AUTO_SEARCH, next.autoSearch)
+            .putBoolean(K_AUTO_SUBMIT, next.autoSubmit)
+            .putBoolean(K_SEARCH_YEAR, next.searchWithYear)
+            .putInt(K_HERO_INTERVAL, next.heroIntervalSec)
             .apply()
         _state.value = next
     }
@@ -55,6 +74,11 @@ class LauncherPrefs private constructor(context: Context) {
             aerialShowPrayerTimes = prefs.getBoolean(K_AERIAL_PRAYER, d.aerialShowPrayerTimes),
             aerialQuality4k = prefs.getBoolean(K_AERIAL_4K, d.aerialQuality4k),
             clickSounds = prefs.getBoolean(K_CLICKS, d.clickSounds),
+            playerPackage = prefs.getString(K_PLAYER, null),
+            autoSearch = prefs.getBoolean(K_AUTO_SEARCH, d.autoSearch),
+            autoSubmit = prefs.getBoolean(K_AUTO_SUBMIT, d.autoSubmit),
+            searchWithYear = prefs.getBoolean(K_SEARCH_YEAR, d.searchWithYear),
+            heroIntervalSec = prefs.getInt(K_HERO_INTERVAL, d.heroIntervalSec),
         )
     }
 
@@ -67,6 +91,11 @@ class LauncherPrefs private constructor(context: Context) {
         private const val K_AERIAL_PRAYER = "aerial_prayer"
         private const val K_AERIAL_4K = "aerial_4k"
         private const val K_CLICKS = "click_sounds"
+        private const val K_PLAYER = "player_pkg"
+        private const val K_AUTO_SEARCH = "auto_search"
+        private const val K_AUTO_SUBMIT = "auto_submit"
+        private const val K_SEARCH_YEAR = "search_year"
+        private const val K_HERO_INTERVAL = "hero_interval"
 
         @Volatile private var instance: LauncherPrefs? = null
 

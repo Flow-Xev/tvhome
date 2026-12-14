@@ -1,6 +1,15 @@
 package com.hamad.tvhome.design
 
+import android.os.Build
 import androidx.compose.foundation.background
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.unit.Dp
+import com.kyant.backdrop.backdrops.LayerBackdrop
+import com.kyant.backdrop.drawBackdrop
+import com.kyant.backdrop.effects.blur
+import com.kyant.backdrop.effects.lens
+import com.kyant.backdrop.effects.vibrancy
 import androidx.compose.foundation.border
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
@@ -18,8 +27,41 @@ import androidx.compose.ui.unit.dp
  *
  * [intensity] 0..1 raises the body and rim — use ~0.4 idle and 1.0 focused.
  */
+/** What the glass refracts: the hero artwork layer, provided by HomeScreen. */
+val LocalGlassBackdrop = staticCompositionLocalOf<LayerBackdrop?> { null }
+
 object LiquidGlass {
     val Tint = Color(0xFF8E8E93)
+
+    /**
+     * Actual Liquid Glass: the artwork behind is bent at the edges (lens refraction), blurred and
+     * made more vivid, with a specular highlight rim and a soft shadow. Android 12+ blurs, 13+
+     * refracts; older TVs get the painted approximation [liquidGlass].
+     */
+    @Composable
+    fun Modifier.glass(
+        shape: Shape,
+        intensity: Float = 0.5f,
+        refraction: Dp = 16.dp,
+        blurRadius: Dp = 6.dp,
+    ): Modifier {
+        val backdrop = LocalGlassBackdrop.current
+        if (backdrop == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return liquidGlass(shape, intensity)
+        val i = intensity.coerceIn(0f, 1f)
+        return this.drawBackdrop(
+            backdrop = backdrop,
+            shape = { shape },
+            effects = {
+                vibrancy()
+                blur(blurRadius.toPx())
+                lens(refraction.toPx(), (refraction * 2).toPx(), depthEffect = true, chromaticAberration = true)
+            },
+            onDrawSurface = {
+                drawRect(Color.White.copy(alpha = 0.05f + 0.10f * i))
+                drawRect(Color.Black.copy(alpha = 0.08f))
+            },
+        )
+    }
 
     fun Modifier.liquidGlass(shape: Shape, intensity: Float = 0.5f, tint: Color = Tint): Modifier {
         val i = intensity.coerceIn(0f, 1f)

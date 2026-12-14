@@ -1,6 +1,21 @@
 package com.hamad.tvhome.ui
 
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
+import com.hamad.tvhome.design.TvType
+import com.hamad.tvhome.design.TvType.overArt
+import com.hamad.tvhome.home.LocalWeather
+import com.hamad.tvhome.home.WeatherKind
+import com.hamad.tvhome.home.WeatherNow
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.ui.layout.positionInParent
@@ -43,7 +58,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import com.hamad.tvhome.HomeViewModel
 import com.hamad.tvhome.R
-import com.hamad.tvhome.design.LiquidGlass.liquidGlass
+import com.hamad.tvhome.design.LiquidGlass.glass
 import com.hamad.tvhome.design.TvColors
 import com.hamad.tvhome.design.TvDims
 import com.hamad.tvhome.design.TvMotion
@@ -86,7 +101,7 @@ fun TabBar(vm: HomeViewModel, shown: State<Boolean>, modifier: Modifier = Modifi
                 .align(Alignment.TopCenter)
                 .padding(top = HomeDims.BarTop)
                 .height(HomeDims.BarH)
-                .liquidGlass(TvShapes.Capsule, intensity = 0.35f)
+                .glass(TvShapes.Capsule, intensity = 0.35f, refraction = 12.dp, blurRadius = 5.dp)
                 .padding(horizontal = 4.dp),
             contentAlignment = Alignment.CenterStart,
         ) {
@@ -100,7 +115,7 @@ fun TabBar(vm: HomeViewModel, shown: State<Boolean>, modifier: Modifier = Modifi
                 BarGlyph(vm, Bar.SETTINGS, R.drawable.ic_gear, bounds)
             }
         }
-        Clock(Modifier.align(Alignment.TopEnd).padding(top = HomeDims.BarTop + 8.dp, end = TvDims.SafeH))
+        Clock(Modifier.align(Alignment.TopEnd).padding(top = HomeDims.BarTop - 6.dp, end = TvDims.SafeH))
     }
 }
 
@@ -214,20 +229,114 @@ private fun Modifier.pressDip(pressed: Boolean): Modifier = graphicsLayer {
 
 private val PILL_SPRING = spring<Float>(dampingRatio = 0.86f, stiffness = 520f)
 
-/** The time, top-right, ticking once a minute (one frame per minute, nothing in between). */
+/**
+ * The home widget, top-right: a Liquid Glass card with the time, the date, and the weather where
+ * the TV is (temperature, condition, today's high and low). The clock ticks once a minute; the
+ * weather refreshes every 30 minutes.
+ */
 @Composable
 private fun Clock(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val pattern = if (DateFormat.is24HourFormat(context)) "HH:mm" else "h:mm"
-    val format = remember(pattern) { SimpleDateFormat(pattern, Locale.US) }
+    val format = remember(pattern) { SimpleDateFormat(pattern, Locale.getDefault()) }
+    val dayFormat = remember { SimpleDateFormat("EEE, d MMM", Locale.getDefault()) }
     var now by remember { mutableStateOf(format.format(Date())) }
+    var day by remember { mutableStateOf(dayFormat.format(Date())) }
+    var weather by remember { mutableStateOf<WeatherNow?>(null) }
     LaunchedEffect(format) {
         while (true) {
             now = format.format(Date())
+            day = dayFormat.format(Date())
             delay(MINUTE_MS - System.currentTimeMillis() % MINUTE_MS + 50)
         }
     }
-    BasicText(now, style = Type.Clock, modifier = modifier, maxLines = 1)
+    LaunchedEffect(Unit) {
+        while (true) {
+            LocalWeather.get()?.let { weather = it }
+            delay(if (weather == null) 60_000L else 30 * MINUTE_MS)
+        }
+    }
+    Row(
+        modifier
+            .glass(RoundedCornerShape(20.dp), intensity = 0.45f, refraction = 14.dp, blurRadius = 8.dp)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column {
+            BasicText(now, style = WidgetTime, maxLines = 1)
+            BasicText(day, style = WidgetSmall, maxLines = 1)
+        }
+        val w = weather
+        if (w != null) {
+            Box(Modifier.width(1.dp).height(30.dp).background(Color.White.copy(alpha = 0.25f)))
+            WeatherGlyph(w.kind, w.isDay, Modifier.size(26.dp))
+            Column {
+                BasicText("${w.tempC}°", style = WidgetTime, maxLines = 1)
+                BasicText(
+                    if (w.city.isNotBlank()) "${w.label} · ${w.city}" else "${w.label} · H${w.hiC}° L${w.loC}°",
+                    style = WidgetSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 130.dp),
+                )
+            }
+        }
+    }
+}
+
+private val WidgetTime = TvType.Body.copy(fontSize = 20.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold, color = Color.White).overArt()
+private val WidgetSmall = TvType.Caption1.copy(fontSize = 10.sp, lineHeight = 13.sp, color = Color(0xD9FFFFFF)).overArt()
+
+@Composable
+private fun WeatherGlyph(kind: WeatherKind, isDay: Boolean, modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val w = size.width
+        val h = size.height
+        val sun = Color(0xFFFFD25A)
+        val cloud = Color(0xF2FFFFFF)
+        fun drawCloud(dy: Float = 0f, tint: Color = cloud) {
+            drawCircle(tint, w * 0.20f, Offset(w * 0.36f, h * 0.58f + dy))
+            drawCircle(tint, w * 0.26f, Offset(w * 0.58f, h * 0.50f + dy))
+            drawCircle(tint, w * 0.17f, Offset(w * 0.78f, h * 0.62f + dy))
+            drawRoundRect(tint, Offset(w * 0.18f, h * 0.58f + dy), Size(w * 0.76f, h * 0.20f), CornerRadius(h * 0.1f))
+        }
+        fun drawSunOrMoon(cx: Float, cy: Float, r: Float) {
+            if (isDay) {
+                for (k in 0 until 8) {
+                    val a = Math.toRadians(k * 45.0)
+                    val c = kotlin.math.cos(a).toFloat()
+                    val s = kotlin.math.sin(a).toFloat()
+                    drawLine(sun, Offset(cx + c * r * 1.35f, cy + s * r * 1.35f), Offset(cx + c * r * 1.8f, cy + s * r * 1.8f), strokeWidth = w * 0.06f, cap = StrokeCap.Round)
+                }
+                drawCircle(sun, r, Offset(cx, cy))
+            } else {
+                drawCircle(Color(0xFFE8ECF5), r, Offset(cx, cy))
+                drawCircle(Color(0xFF2A3346), r * 0.85f, Offset(cx + r * 0.45f, cy - r * 0.3f))
+            }
+        }
+        when (kind) {
+            WeatherKind.Clear -> drawSunOrMoon(w / 2, h / 2, w * 0.24f)
+            WeatherKind.PartlyCloudy -> { drawSunOrMoon(w * 0.36f, h * 0.36f, w * 0.17f); drawCloud(h * 0.08f) }
+            WeatherKind.Cloudy -> drawCloud()
+            WeatherKind.Fog -> {
+                drawCloud(-h * 0.12f, cloud.copy(alpha = 0.7f))
+                for (k in 0..1) drawLine(cloud, Offset(w * 0.15f, h * (0.82f + k * 0.12f)), Offset(w * 0.85f, h * (0.82f + k * 0.12f)), strokeWidth = w * 0.06f, cap = StrokeCap.Round)
+            }
+            WeatherKind.Rain, WeatherKind.Storm -> {
+                drawCloud(-h * 0.14f)
+                val drop = if (kind == WeatherKind.Storm) Color(0xFFFFD25A) else Color(0xFF7CC4FF)
+                for (k in 0..2) {
+                    val x = w * (0.32f + k * 0.2f)
+                    drawLine(drop, Offset(x, h * 0.78f), Offset(x - w * 0.07f, h * 0.98f), strokeWidth = w * 0.07f, cap = StrokeCap.Round)
+                }
+            }
+            WeatherKind.Snow -> {
+                drawCloud(-h * 0.14f)
+                for (k in 0..2) drawCircle(Color.White, w * 0.05f, Offset(w * (0.32f + k * 0.2f), h * (0.84f + (k % 2) * 0.1f)))
+            }
+        }
+    }
 }
 
 private const val MINUTE_MS = 60_000L

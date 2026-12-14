@@ -42,7 +42,7 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImagePainter
 import coil3.compose.rememberAsyncImagePainter
 import com.hamad.tvhome.HomeViewModel
-import com.hamad.tvhome.design.LiquidGlass.liquidGlass
+import com.hamad.tvhome.design.LiquidGlass.glass
 import com.hamad.tvhome.design.TvColors
 import com.hamad.tvhome.design.TvDims
 import com.hamad.tvhome.design.TvMotion
@@ -137,8 +137,10 @@ private fun TitleSwap(item: HeroItem) {
 private fun TitleBlock(item: HeroItem, modifier: Modifier = Modifier) {
     val t = item.title
     Column(modifier.width(HomeDims.OverviewW)) {
-        BasicText(item.attribution, style = Type.ShelfAttribution, maxLines = 1)
-        Spacer(Modifier.height(6.dp))
+        if (item.attribution.isNotBlank()) {
+            BasicText(item.attribution, style = Type.ShelfAttribution, maxLines = 1)
+            Spacer(Modifier.height(6.dp))
+        }
         TitleArt(item)
         if (t.meta.isNotEmpty()) {
             Spacer(Modifier.height(10.dp))
@@ -200,7 +202,7 @@ private fun HeroButton(label: String, focused: Boolean, pressed: Boolean, glyph:
                 shape = TvShapes.Capsule
                 clip = true
             }
-            .liquidGlass(TvShapes.Capsule, 0.4f)
+            .glass(TvShapes.Capsule, 0.4f, refraction = 10.dp, blurRadius = 3.dp)
             .drawBehind {
                 if (f > 0.01f) drawRoundRect(TvColors.FocusedFill, cornerRadius = CornerRadius(size.height / 2), alpha = f.coerceIn(0f, 1f))
             }
