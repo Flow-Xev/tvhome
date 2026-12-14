@@ -142,8 +142,10 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     fun onResume() {
         resumed = true
         applySettings(prefs.state.value)
-        val away = if (pausedAt == 0L) 0L else System.currentTimeMillis() - pausedAt
-        if (away >= FRESH_AFTER_MS && allApps.isNotEmpty()) refreshLineup()
+        // The full reload never runs in front of the user: it only happens while another app is
+        // open (see onPause). Coming back just cancels a reload that has not started yet.
+        backgroundRefresh?.cancel()
+        backgroundRefresh = null
         // Offline at boot: try again whenever Home comes back.
         if (allApps.isNotEmpty()) Tab.entries.forEach { if (isEmpty(pages.getValue(it))) ensureContent(it) }
     }
@@ -158,9 +160,16 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private var backgroundRefresh: Job? = null
+
     fun onPause() {
         pausedAt = System.currentTimeMillis()
         resumed = false
+        backgroundRefresh?.cancel()
+        backgroundRefresh = viewModelScope.launch {
+            kotlinx.coroutines.delay(FRESH_AFTER_MS)
+            if (!resumed && allApps.isNotEmpty()) refreshLineup()
+        }
     }
 
     // ── Settings & content ───────────────────────────────────────────────────────────────────
