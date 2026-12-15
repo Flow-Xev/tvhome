@@ -164,14 +164,34 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
 
     private var backgroundRefresh: Job? = null
 
+    /**
+     * Coming back from an app keeps the same hero and rows, exactly where they were. A new lineup
+     * is only fetched while the screen is off (TV asleep), so waking the TV still shows fresh picks
+     * and nothing ever reshuffles in front of the user.
+     */
     fun onPause() {
         pausedAt = System.currentTimeMillis()
         resumed = false
-        backgroundRefresh?.cancel()
-        backgroundRefresh = viewModelScope.launch {
-            kotlinx.coroutines.delay(FRESH_AFTER_MS)
-            if (!resumed && allApps.isNotEmpty()) refreshLineup()
+    }
+
+    private val screenOff = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context, intent: android.content.Intent) {
+            if (intent.action == android.content.Intent.ACTION_SCREEN_OFF && allApps.isNotEmpty()) refreshLineup()
         }
+    }
+
+    init {
+        androidx.core.content.ContextCompat.registerReceiver(
+            app,
+            screenOff,
+            android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_OFF),
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+    }
+
+    override fun onCleared() {
+        runCatching { getApplication<Application>().unregisterReceiver(screenOff) }
+        super.onCleared()
     }
 
     // ── Settings & content ───────────────────────────────────────────────────────────────────

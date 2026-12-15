@@ -5,7 +5,9 @@ import android.view.KeyEvent
 
 enum class RemoteAction(val label: String) {
     None("Nothing"), Mouse("Mouse cursor"), QuickMenu("Quick menu"), Switcher("App switcher"),
-    Home("Home"), Back("Back"), Search("Search"), Settings("Settings"), OpenApp("Open app")
+    Home("Home"), Back("Back"), Search("Search"), Settings("Settings"), OpenApp("Open app"),
+    /** Owns the whole button: press copies, double press pastes, hold selects text. */
+    Clipboard("Copy · double-press Paste · hold Select"),
 }
 
 /** Button assignments. Read and written only in the :system process. */

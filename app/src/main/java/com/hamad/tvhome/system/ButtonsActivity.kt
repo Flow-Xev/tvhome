@@ -46,7 +46,17 @@ class ButtonsActivity : ComponentActivity() {
                 }
                 keys.forEach { code ->
                     val name = KeyEvent.keyCodeToString(code).removePrefix("KEYCODE_").replace('_', ' ')
+                    val clip = remember(version) { store.get(code, false) == RemoteAction.Clipboard }
                     listOf(false, true).forEach { hold ->
+                        // A Clipboard button uses press, double press and hold itself.
+                        if (hold && clip) {
+                            BasicText(
+                                "   Press copies · double-press pastes · hold selects text (◀ ▶ ▲ ▼ adjust, OK copies)",
+                                style = TvType.Body.copy(color = Color.White.copy(alpha = 0.6f)),
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                            )
+                            return@forEach
+                        }
                         val action = remember(version) { store.get(code, hold) }
                         Item("$name, ${if (hold) "hold" else "press"}: ${action.label}") {
                             store.set(code, hold, RemoteAction.entries[(action.ordinal + 1) % RemoteAction.entries.size])

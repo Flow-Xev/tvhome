@@ -7,3 +7,9 @@ tvhome 1.2: Apple TV-style Android TV home screen.
 - Settings: Screen Saver > Type and Start After now always open. If Android won't let tvhome change it, you get a clear message and a button that tries every system screen-saver screen. New "Android Screen Saver Settings" row.
 
 Signed release build, Android 8.0+. If an older tvhome with a different signature is installed, uninstall it first.
+
+Next:
+- Coming back from an app keeps the same hero and rows; a fresh lineup now loads only while the TV is asleep.
+- New remote button assignment "Clipboard" (Settings > Remote Buttons): press copies, double-press pastes, hold selects text in any app (Left/Right one character, Up/Down one word, OK copies, Back leaves).
+- Weather pill uses 3D Fluent weather emoji (MIT) with no background.
+- Hero retries on its own if it fails to load.

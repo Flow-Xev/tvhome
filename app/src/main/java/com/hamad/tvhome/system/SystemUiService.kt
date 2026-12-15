@@ -59,6 +59,27 @@ class SystemUiService : AccessibilityService() {
     )
 
     private val buttons by lazy { RemoteButtons(this) }
+    private val clipboard by lazy { TextClipboard(this) }
+    /** Press / double press / hold for buttons assigned to Clipboard, one router per key code. */
+    private val clipRouters = HashMap<Int, HomeKeyRouter>()
+    private val clipUps = HashSet<Int>()
+
+    private fun clipRouter(code: Int) = clipRouters.getOrPut(code) {
+        HomeKeyRouter(
+            timers = object : HomeKeyRouter.Timers {
+                override fun schedule(delayMs: Long, block: () -> Unit): HomeKeyRouter.Cancelable {
+                    val r = Runnable(block)
+                    main.postDelayed(r, delayMs)
+                    return HomeKeyRouter.Cancelable { main.removeCallbacks(r) }
+                }
+            },
+            actions = object : HomeKeyRouter.Actions {
+                override fun onSinglePress() = if (clipboard.isSelecting) clipboard.toggleSelect() else clipboard.copy()
+                override fun onDoublePress() = clipboard.paste()
+                override fun onLongPress() = clipboard.toggleSelect()
+            },
+        )
+    }
     private val mouse by lazy { MouseCursor(this) }
     private var holdTask: Runnable? = null
     private var heldFired = false
@@ -114,6 +135,8 @@ class SystemUiService : AccessibilityService() {
         runCatching { unregisterReceiver(searchReceiver) }
         autoSearch?.stop()
         router.reset()
+        clipRouters.values.forEach { it.reset() }
+        clipboard.reset()
         dismissOverlayNow()
         mouse.hide()
         holdTask?.let(main::removeCallbacks)
@@ -170,6 +193,12 @@ class SystemUiService : AccessibilityService() {
             return true
         }
         if (onAssignedKey(event)) return true
+        // Select mode owns the D-pad, OK and Back; their key-ups never leak to the app below.
+        if (overlay == null && event.action == KeyEvent.ACTION_UP && clipUps.remove(code)) return true
+        if (overlay == null && clipboard.isSelecting && clipboard.onKey(event)) {
+            if (event.action == KeyEvent.ACTION_DOWN) clipUps += code
+            return true
+        }
         if (overlay == null && mouse.active && mouse.onKey(event)) return true
         val shown = overlay
         if (shown == null) {
@@ -202,6 +231,15 @@ class SystemUiService : AccessibilityService() {
         val press = buttons.get(code, false)
         val hold = buttons.get(code, true)
         if (press == RemoteAction.None && hold == RemoteAction.None) return false
+        if (press == RemoteAction.Clipboard) {
+            mouse.hide()
+            val r = clipRouter(code)
+            when (event.action) {
+                KeyEvent.ACTION_DOWN -> r.onDown(event.repeatCount, (event.flags and KeyEvent.FLAG_LONG_PRESS) != 0)
+                KeyEvent.ACTION_UP -> r.onUp(event.isCanceled)
+            }
+            return true
+        }
         // In cursor mode one tap of the cursor button returns to normal, even if it was set on hold.
         if (mouse.active && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 &&
             (press == RemoteAction.Mouse || hold == RemoteAction.Mouse)
@@ -234,6 +272,8 @@ class SystemUiService : AccessibilityService() {
         if (action != RemoteAction.Mouse && action != RemoteAction.Back && action != RemoteAction.None) mouse.hide()
         when (action) {
             RemoteAction.None -> Unit
+            // Handled by its own press / double-press / hold router in onAssignedKey.
+            RemoteAction.Clipboard -> if (hold) clipboard.toggleSelect() else clipboard.copy()
             RemoteAction.Mouse -> {
                 mouse.toggle(buttons.largeCursor)
                 say(if (mouse.active) "Cursor mode. Press the same button to exit." else "Normal mode")
