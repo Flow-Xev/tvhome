@@ -52,6 +52,16 @@ class ContentRepository(private val tmdb: TmdbClient) {
         }
     }
 
+    // A failed logo lookup only costs that page its logo (the title text shows), never the hero.
+    private suspend fun safeLogo(item: TmdbItem): String? = try {
+        TmdbClient.image(tmdb.logoPath(item), LOGO_SIZE)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w(TAG, "Hero logo failed", e)
+        null
+    }
+
     suspend fun rows(tab: Tab, region: String, installed: Set<String>): List<ContentRow> = safe {
         coroutineScope {
             specs(tab, installed).map { spec -> async { spec.load(region) } }.awaitAll().filterNotNull()
@@ -77,7 +87,11 @@ class ContentRepository(private val tmdb: TmdbClient) {
                 async { tmdb.browse(type, "imdbRating", "skip=" + listOf(0, 50, 100, 150).random(rnd)) },
             )
         }
-        val pool = sources.awaitAll().flatten()
+        val fetched = sources.awaitAll().flatten().ifEmpty {
+            // Every randomised page failed or was empty: fall back to the plain popularity chart.
+            types.map { type -> async { tmdb.browse(type, "top") } }.awaitAll().flatten()
+        }
+        val pool = fetched
             .filter { it.backdropPath != null && it.overview.isNotBlank() }
             .distinctBy(::key)
             .shuffled(rnd)
@@ -90,7 +104,7 @@ class ContentRepository(private val tmdb: TmdbClient) {
     private suspend fun heroItem(item: TmdbItem, provider: Provider?): HeroItem = HeroItem(
         title = title(item),
         attribution = provider?.let { "Featured on ${it.name}" } ?: "",
-        logoUrl = TmdbClient.image(tmdb.logoPath(item), LOGO_SIZE),
+        logoUrl = safeLogo(item),
         providerPackage = provider?.packageName,
     )
 

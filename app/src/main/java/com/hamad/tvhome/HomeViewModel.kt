@@ -148,6 +148,8 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         backgroundRefresh = null
         // Offline at boot: try again whenever Home comes back.
         if (allApps.isNotEmpty()) Tab.entries.forEach { if (isEmpty(pages.getValue(it))) ensureContent(it) }
+        // Rows can load while the hero failed (one flaky request is enough): bring the hero back too.
+        if (allApps.isNotEmpty()) Tab.entries.forEach(::ensureHero)
     }
 
     /** New hero picks and rows for every content tab; the old ones stay until the new ones land. */
@@ -235,6 +237,39 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
             p.rows = rows
             p.rowsLoading = false
             settleFocus(p)
+            if (p.hero.isEmpty()) ensureHero(tab)
+        }
+    }
+
+    private val heroRetries = HashMap<Tab, Job>()
+
+    /**
+     * Retries only the hero of a content tab whose hero is missing while its rows are on screen,
+     * backing off so a dead network costs a request every couple of minutes at most. Without this,
+     * a single failed hero load left Home stuck on the apps-first layout (apps row, no hero) until
+     * the app was restarted, because [ensureContent] only reloads pages that are completely empty.
+     */
+    private fun ensureHero(tab: Tab) {
+        if (tab == Tab.Apps) return
+        val p = pages.getValue(tab)
+        if (p.hero.isNotEmpty() || loads[tab]?.isActive == true) return
+        if (heroRetries[tab]?.isActive == true) return
+        heroRetries[tab] = viewModelScope.launch {
+            for (wait in HERO_RETRY_MS) {
+                if (wait > 0) delay(wait)
+                if (p.hero.isNotEmpty() || loads[tab]?.isActive == true) return@launch
+                val reg = region
+                val installed = allApps.mapTo(HashSet()) { it.packageName }
+                val hero = content.hero(tab, reg, installed)
+                if (reg != region) return@launch
+                if (hero.isNotEmpty()) {
+                    p.hero = hero
+                    p.heroPage = p.heroPage.coerceIn(0, hero.lastIndex)
+                    p.heroLoading = false
+                    settleFocus(p)
+                    return@launch
+                }
+            }
         }
     }
 
@@ -502,7 +537,10 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
                     p.autoAdvances = 0
                     tick()
                 }
-                else -> leaveToBar(p)
+                else -> {
+                    ensureHero(p.tab)
+                    leaveToBar(p)
+                }
             }
             Dir.Down -> if (r + 1 < rowCount(p)) focusRow(p, r + 1) else nudge(dir)
         }
@@ -763,6 +801,8 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         private const val PRESS_MS = 120L
         private const val PREFETCH_DELAY_MS = 4_000L
         private const val WEATHER_REFRESH_MS = 20L * 60 * 1000
+        /** Hero-only retry schedule: right away, then backing off to every two minutes. */
+        private val HERO_RETRY_MS = listOf(0L, 5_000L, 15_000L, 30_000L, 60_000L) + List(30) { 120_000L }
 
         fun barKey(slot: Int) = "bar:$slot"
         fun cardKey(rowId: String, titleId: String) = "card:$rowId/$titleId"
