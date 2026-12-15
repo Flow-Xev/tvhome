@@ -15,7 +15,7 @@ enum class AmbientWidget(val id: String, val title: String, val span: Int, val b
     Wind("wind", "Wind", 1, "Speed and direction"),
     Air("air", "Conditions", 1, "Humidity, pressure, visibility and UV"),
     Sun("sun", "Sun", 1, "Sunrise, sunset and the sun's path"),
-    Moon("moon", "Moon", 1, "Tonight's phase");
+    Moon("moon", "Moon", 1, "Current lunar phase");
 
     companion object {
         fun byId(id: String): AmbientWidget? = entries.firstOrNull { it.id == id }
@@ -32,27 +32,37 @@ data class Slot(val widget: AmbientWidget, val x: Float, val y: Float, val w: Fl
 object AmbientLayout {
     const val COLS = 4
     const val GUTTER = 24f
-    const val MAX_ROW_H = 150f
+    const val MAX_ROW_H = 260f
 
-    /** Fills each row in order, pulling a later narrower widget forward when the next one doesn't fit. */
+    /** Packs consecutive widgets into the fewest rows, balancing leftover columns between rows. */
     fun pack(items: List<AmbientWidget>): List<List<AmbientWidget>> {
-        val left = items.toMutableList()
-        val rows = mutableListOf<List<AmbientWidget>>()
-        while (left.isNotEmpty()) {
-            val row = mutableListOf<AmbientWidget>()
-            var free = COLS
-            var i = 0
-            while (i < left.size && free > 0) {
-                if (left[i].span <= free) {
-                    free -= left[i].span
-                    row += left.removeAt(i)
-                } else {
-                    i++
-                }
+        if (items.isEmpty()) return emptyList()
+
+        data class Packing(val rows: List<List<AmbientWidget>>, val wastedScore: Int)
+        val memo = arrayOfNulls<Packing>(items.size + 1)
+        memo[items.size] = Packing(emptyList(), 0)
+
+        fun bestFrom(start: Int): Packing {
+            memo[start]?.let { return it }
+            var best: Packing? = null
+            var used = 0
+            for (end in start until items.size) {
+                used += items[end].span
+                if (used > COLS) break
+                val tail = bestFrom(end + 1)
+                val candidate = Packing(
+                    rows = listOf(items.subList(start, end + 1)) + tail.rows,
+                    wastedScore = (COLS - used) * (COLS - used) + tail.wastedScore,
+                )
+                val current = best
+                if (current == null || candidate.rows.size < current.rows.size ||
+                    (candidate.rows.size == current.rows.size && candidate.wastedScore < current.wastedScore)
+                ) best = candidate
             }
-            rows += row
+            return requireNotNull(best).also { memo[start] = it }
         }
-        return rows
+
+        return bestFrom(0).rows
     }
 
     fun place(rows: List<List<AmbientWidget>>, areaW: Float, areaH: Float): List<Slot> {
@@ -76,6 +86,43 @@ object AmbientLayout {
             }
         }
         return out
+    }
+}
+
+/** A weather answer is current only for its selected city and a bounded age; cached values expire. */
+internal const val AMBIENT_WEATHER_MAX_AGE_MS = 90L * 60L * 1000L
+
+internal fun weatherSnapshotUsable(
+    snapshotCityId: String?,
+    fetchedAtMs: Long?,
+    selectedCityId: String,
+    nowMs: Long,
+): Boolean {
+    if (snapshotCityId != selectedCityId || fetchedAtMs == null) return false
+    val age = nowMs - fetchedAtMs
+    return age in 0..AMBIENT_WEATHER_MAX_AGE_MS
+}
+
+/** First hourly point no more than half an hour behind the current instant; -1 means no useful data. */
+internal fun hourlyStartIndex(epochMs: List<Long>, nowMs: Long): Int =
+    epochMs.indexOfFirst { it >= nowMs - 30L * 60L * 1000L }
+
+/** Hide optional forecast widgets when their source fields are absent rather than drawing empty cards. */
+internal fun visibleWidgets(
+    hiddenIds: Set<String>,
+    weatherAvailable: Boolean,
+    hourlyAvailable: Boolean,
+    weekAvailable: Boolean,
+    airAvailable: Boolean,
+    sunAvailable: Boolean,
+): List<AmbientWidget> = AmbientWidget.entries.filter { widget ->
+    widget.id !in hiddenIds && when (widget) {
+        AmbientWidget.Weather, AmbientWidget.Wind -> weatherAvailable
+        AmbientWidget.Hourly -> weatherAvailable && hourlyAvailable
+        AmbientWidget.Week -> weatherAvailable && weekAvailable
+        AmbientWidget.Air -> weatherAvailable && airAvailable
+        AmbientWidget.Sun -> weatherAvailable && sunAvailable
+        AmbientWidget.Time, AmbientWidget.Date, AmbientWidget.Prayer, AmbientWidget.Moon -> true
     }
 }
 

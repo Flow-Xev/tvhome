@@ -22,20 +22,20 @@ object Streamer {
             ?: apps.firstOrNull { it.label.contains("castle", ignoreCase = true) }
 
     /**
-     * What to start for [query] in [pkg]: the app's own search screen when it has one (reliable,
-     * no accessibility needed), else its launcher. [typed] is true when the title still has to
-     * be typed in by the accessibility service.
+     * What to start for [query] in [pkg]: the app's own search screen when it has one, else its
+     * launcher. [typed] is true when the title still has to be typed in by the accessibility
+     * service. MEDIA_PLAY_FROM_SEARCH is deliberately excluded: some apps immediately fuzzy-play
+     * its best guess instead of presenting search results.
      */
     fun intentFor(c: Context, pkg: String, query: String, launcher: Intent): Pair<Intent, Boolean> {
         val pm = c.packageManager
-        for (action in listOf(Intent.ACTION_SEARCH, "android.media.action.MEDIA_PLAY_FROM_SEARCH")) {
-            val hit = pm.queryIntentActivities(Intent(action).setPackage(pkg), android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
-                .firstOrNull { it.activityInfo.exported }
-            if (hit != null) {
-                return Intent(action).setClassName(pkg, hit.activityInfo.name)
-                    .putExtra(android.app.SearchManager.QUERY, query)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) to false
-            }
+        val searchIntent = Intent(Intent.ACTION_SEARCH).setPackage(pkg)
+        val hit = pm.queryIntentActivities(searchIntent, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
+            .firstOrNull { it.activityInfo.packageName == pkg && it.activityInfo.exported }
+        if (hit != null) {
+            return Intent(Intent.ACTION_SEARCH).setClassName(pkg, hit.activityInfo.name)
+                .putExtra(android.app.SearchManager.QUERY, query)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) to false
         }
         return launcher to true
     }

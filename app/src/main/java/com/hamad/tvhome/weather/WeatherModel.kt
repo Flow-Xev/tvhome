@@ -12,10 +12,14 @@ data class HourForecast(val epochMs: Long, val temp: Int, val code: Int, val rai
 
 data class WeatherDay(val epochMs: Long, val code: Int, val max: Int, val min: Int, val rainChance: Int)
 
-/** One Open-Meteo response, already converted to the numbers the UI shows. */
+/** Open-Meteo forecast values with optional, explicitly attributed temperature corroboration. */
 data class WeatherSnapshot(
     val city: WeatherCity,
     val fetchedAt: Long,
+    /** Forecast timestamp for current conditions, distinct from the device's fetch time. */
+    val conditionTimeMs: Long = fetchedAt,
+    /** Other displayed forecast details still come from Open-Meteo. */
+    val temperatureSource: TemperatureSource = TemperatureSource.OpenMeteo,
     /** The city's offset from UTC, so its sunrise and sunset can be compared with its own clock. */
     val utcOffsetSec: Int,
     val temp: Int,

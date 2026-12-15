@@ -62,7 +62,13 @@ fun AmbientScreen() {
     val clock = rememberSceneClock(30)
     val is24h = DateFormat.is24HourFormat(context)
 
-    val snap = weather
+    LaunchedEffect(settings.weatherCity) {
+        // A city change should not leave the previous city's conditions on screen until the timer fires.
+        WeatherRepository.get(context).refresh()
+    }
+    val snap = weather?.takeIf {
+        weatherSnapshotUsable(it.city.id, it.conditionTimeMs, settings.weatherCity, now.longValue)
+    }
     val minutes = localMinutes(now.longValue, snap?.utcOffsetSec)
     val daylight = DayCycle.daylight(minutes, snap?.sunriseMin, snap?.sunsetMin)
     val glow = DayCycle.glow(minutes, snap?.sunriseMin, snap?.sunsetMin)
@@ -79,15 +85,25 @@ fun AmbientScreen() {
         val glassBackdrop = rememberLayerBackdrop()
         // The live sky is what every widget's glass refracts.
         Box(Modifier.fillMaxSize().layerBackdrop(glassBackdrop)) {
-            WeatherScene(sky, colors, daylight, glow, sunArc, moonArc, clock)
+            if (snap != null) WeatherScene(sky, colors, daylight, glow, sunArc, moonArc, clock)
         }
         // HIG safe area: 40 dp at the sides, 30 dp top and bottom.
         val areaW = maxWidth.value - 80f
         val areaH = maxHeight.value - 60f
 
-        val widgets = AmbientWidget.entries.filter { it.id !in settings.ambientHidden }
-            .filter { snap != null || it in OFFLINE_OK }
-            .filter { it != AmbientWidget.Sun || (snap?.sunriseMin != null && snap.sunsetMin != null) }
+        val hoursAvailable = snap?.let { hourlyStartIndex(it.hours.map { hour -> hour.epochMs }, now.longValue) >= 0 } == true
+        val airAvailable = snap?.let {
+            it.humidity in 1..100 || it.pressureHpa > 0 || it.visibilityKm?.let { value -> value >= 0 } == true ||
+                it.uvIndex?.let { value -> value >= 0 } == true
+        } == true
+        val widgets = visibleWidgets(
+            hiddenIds = settings.ambientHidden,
+            weatherAvailable = snap != null,
+            hourlyAvailable = hoursAvailable,
+            weekAvailable = snap?.days?.isNotEmpty() == true,
+            airAvailable = airAvailable,
+            sunAvailable = snap?.let { it.sunriseMin != null && it.sunsetMin != null } == true,
+        )
         CompositionLocalProvider(LocalGlassBackdrop provides glassBackdrop) {
         Box(
             Modifier
@@ -118,7 +134,7 @@ fun AmbientScreen() {
                         AmbientWidget.Time -> TimeWidget(now.longValue, is24h, fill)
                         AmbientWidget.Date -> DateWidget(now.longValue, fill)
                         AmbientWidget.Prayer -> PrayerWidget(now.longValue, is24h, fill)
-                        AmbientWidget.Hourly -> snap?.let { HourlyWidget(it, is24h, fill) }
+                        AmbientWidget.Hourly -> snap?.let { HourlyWidget(it, is24h, fill, now.longValue) }
                         AmbientWidget.Week -> snap?.let { WeekWidget(it, fill) }
                         AmbientWidget.Wind -> snap?.let { WindWidget(it, fill) }
                         AmbientWidget.Air -> snap?.let { AirWidget(it, fill) }
@@ -131,6 +147,3 @@ fun AmbientScreen() {
         }
     }
 }
-
-/** Widgets that need no network, so they still show before the first weather answer arrives. */
-private val OFFLINE_OK = setOf(AmbientWidget.Time, AmbientWidget.Date, AmbientWidget.Prayer, AmbientWidget.Moon)

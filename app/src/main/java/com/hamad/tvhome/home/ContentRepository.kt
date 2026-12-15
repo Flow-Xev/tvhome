@@ -117,7 +117,7 @@ class ContentRepository(private val tmdb: TmdbClient) {
             val rnd = Random(System.nanoTime())
             val year = Calendar.getInstance().get(Calendar.YEAR)
             add(RowSpec("home/trending", "Trending Now", CardStyle.Landscape) { tmdb.trending("all", "day") })
-            add(RowSpec("home/movies", "Popular Movies", CardStyle.Poster) { tmdb.popular("movie") })
+            add(RowSpec("home/movies", "Popular Movies", CardStyle.Poster) { homeMovies() })
             val mg = HERO_MOVIE_GENRES.shuffled(rnd).take(2)
             val tg = HERO_TV_GENRES.shuffled(rnd).first()
             add(RowSpec("home/new", "New in $year", CardStyle.Landscape) {
@@ -154,6 +154,19 @@ class ContentRepository(private val tmdb: TmdbClient) {
         val tv = async { tmdb.onProvider(id, "tv", region) }
         val movie = async { tmdb.onProvider(id, "movie", region) }
         ShelfFormat.interleave(tv.await(), movie.await())
+    }
+
+    /**
+     * Read three pages of the real popular-movie catalogue together. Later pages provide fallback
+     * candidates when an earlier item has no poster, without serial network waits.
+     */
+    private suspend fun homeMovies(): List<TmdbItem> = coroutineScope {
+        val pages = HomeMovieCatalog.pageBatches().flatMap { batch ->
+            batch.map { offset ->
+                async { tmdb.browse("movie", "top", "skip=$offset") }
+            }.awaitAll()
+        }
+        HomeMovieCatalog.posterCandidates(pages, ROW_MAX)
     }
 
     // ── Formatting ───────────────────────────────────────────────────────────────────────────
@@ -223,4 +236,20 @@ class ContentRepository(private val tmdb: TmdbClient) {
             Genre(16, "Animation"),
         )
     }
+}
+
+/** Pure catalog selection so batching and missing-poster fallbacks stay deterministic and tested. */
+internal object HomeMovieCatalog {
+    private const val BATCH_SIZE = 3
+    private val PAGE_OFFSETS = listOf(0, 50, 100)
+
+    fun pageBatches(): List<List<Int>> = PAGE_OFFSETS.chunked(BATCH_SIZE)
+
+    fun posterCandidates(pages: List<List<TmdbItem>>, limit: Int): List<TmdbItem> =
+        pages.asSequence()
+            .flatten()
+            .filter { it.mediaType == "movie" && it.posterPath != null }
+            .distinctBy { it.id }
+            .take(limit.coerceAtLeast(0))
+            .toList()
 }

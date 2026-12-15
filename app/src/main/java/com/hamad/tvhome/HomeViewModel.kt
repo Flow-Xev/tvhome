@@ -222,8 +222,12 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         loads[tab] = viewModelScope.launch {
             val hero = content.hero(tab, reg, installed)
             if (reg != region) return@launch
-            p.hero = hero
-            p.heroPage = p.heroPage.coerceIn(0, (hero.size - 1).coerceAtLeast(0))
+            // Keep the last known-good real hero during an outage. Its artwork remains usable
+            // from Coil's cache; an empty network result must not erase the current title/art.
+            if (hero.isNotEmpty()) {
+                p.hero = hero
+                p.heroPage = p.heroPage.coerceIn(0, hero.lastIndex)
+            }
             p.heroLoading = false
             settleFocus(p)
             val rows = content.rows(tab, reg, installed)

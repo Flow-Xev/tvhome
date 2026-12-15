@@ -16,6 +16,13 @@ class AmbientLayoutTest {
         rows.forEach { row -> assertTrue(row.sumOf { it.span } <= AmbientLayout.COLS) }
     }
 
+    @Test fun packingBalancesTheShortRowsInsteadOfStrandingAThinFinalRow() {
+        val rows = AmbientLayout.pack(all)
+        assertEquals(4, rows.size)
+        assertEquals(listOf(3, 3, 4, 4), rows.map { row -> row.sumOf { it.span } }.sorted())
+        assertEquals(emptyList<List<AmbientWidget>>(), AmbientLayout.pack(emptyList()))
+    }
+
     @Test fun driftNeverMakesNeighboursTouch() {
         // Two neighbours can each move AMP towards the other, so the gutter must exceed 2 * AMP.
         assertTrue(AmbientLayout.GUTTER > 2 * Drift.AMP_X)
@@ -37,6 +44,55 @@ class AmbientLayoutTest {
     @Test fun allTenCardsStayTallEnoughForTheirContent() {
         val slots = AmbientLayout.place(AmbientLayout.pack(all), 880f, 480f)
         slots.forEach { assertTrue("${it.widget} is ${it.h} dp tall", it.h >= 94f) }
+    }
+
+    @Test fun rowHeightScalesUpOnLargeScreensButRemainsBoundedForSparseLayouts() {
+        val large = AmbientLayout.place(AmbientLayout.pack(all), 1720f, 1020f)
+        assertTrue(large.all { it.h > 200f })
+        val sparse = AmbientLayout.place(listOf(listOf(AmbientWidget.Weather, AmbientWidget.Time)), 1720f, 1020f)
+        assertTrue(sparse.all { it.h == AmbientLayout.MAX_ROW_H - AmbientLayout.GUTTER })
+    }
+
+    @Test fun staleAndWrongCityWeatherIsNotPresentedAsCurrent() {
+        val now = 10_000_000L
+        assertTrue(weatherSnapshotUsable("baghdad", now - 20 * 60_000L, "baghdad", now))
+        assertTrue(weatherSnapshotUsable("baghdad", now - AMBIENT_WEATHER_MAX_AGE_MS, "baghdad", now))
+        assertTrue(!weatherSnapshotUsable("baghdad", now, "london", now))
+        assertTrue(!weatherSnapshotUsable("baghdad", now - AMBIENT_WEATHER_MAX_AGE_MS - 1, "baghdad", now))
+        assertTrue(!weatherSnapshotUsable("baghdad", now + 1, "baghdad", now))
+        assertTrue(!weatherSnapshotUsable(null, now, "baghdad", now))
+    }
+
+    @Test fun hourlyForecastSkipsOldPointsAndReportsWhenNothingIsUseful() {
+        val now = 3_600_000L
+        assertEquals(1, hourlyStartIndex(listOf(0L, now - 29 * 60_000L, now + 30 * 60_000L), now))
+        assertEquals(-1, hourlyStartIndex(listOf(0L, now - 31 * 60_000L), now))
+        assertEquals(-1, hourlyStartIndex(emptyList(), now))
+    }
+
+    @Test fun unavailableWeatherForecastCardsAreRemovedButOfflineWidgetsRemain() {
+        val offline = visibleWidgets(
+            hiddenIds = setOf("date"),
+            weatherAvailable = false,
+            hourlyAvailable = false,
+            weekAvailable = false,
+            airAvailable = false,
+            sunAvailable = false,
+        )
+        assertEquals(listOf(AmbientWidget.Time, AmbientWidget.Prayer, AmbientWidget.Moon), offline)
+
+        val partial = visibleWidgets(
+            hiddenIds = emptySet(),
+            weatherAvailable = true,
+            hourlyAvailable = false,
+            weekAvailable = true,
+            airAvailable = false,
+            sunAvailable = false,
+        )
+        assertTrue(AmbientWidget.Week in partial)
+        assertTrue(AmbientWidget.Hourly !in partial)
+        assertTrue(AmbientWidget.Air !in partial)
+        assertTrue(AmbientWidget.Sun !in partial)
     }
 
     @Test fun wanderStaysInsideTheSafeMargins() {

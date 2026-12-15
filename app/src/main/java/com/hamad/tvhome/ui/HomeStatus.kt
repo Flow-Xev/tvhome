@@ -140,12 +140,12 @@ private fun WeatherThumb(w: WeatherSnapshot) {
     }
     Box(
         Modifier
-            .size(30.dp)
+            .size(34.dp)
             .clip(CircleShape)
             .background(Brush.verticalGradient(listOf(colors.top, colors.mid, colors.bottom))),
         contentAlignment = Alignment.Center,
     ) {
-        GlyphIcon(weatherGlyph(w.code, w.isDay), 26.dp)
+        GlyphIcon(weatherGlyph(w.code, w.isDay), 30.dp)
     }
 }
 

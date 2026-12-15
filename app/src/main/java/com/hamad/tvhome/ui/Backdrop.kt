@@ -39,6 +39,7 @@ import com.hamad.tvhome.design.TvColors
 import com.hamad.tvhome.home.ShelfImages
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 
 private const val PARALLAX = 0.35f
@@ -88,7 +89,13 @@ fun Backdrop(url: String?, plain: Boolean, scroll: () -> Float, heroH: Float, li
     val state = remember { BackdropState() }
     LaunchedEffect(url, lifted) {
         if (url == null) return@LaunchedEffect state.show(null)
-        val art = HeroArt.get(context, url, lifted) ?: return@LaunchedEffect
+        val art = try {
+            HeroArt.get(context, url, lifted)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        } ?: return@LaunchedEffect state.show(null)
         state.show(art)
     }
     Spacer(

@@ -4,21 +4,25 @@ import android.content.Context
 import android.util.Log
 import com.hamad.tvhome.prefs.LauncherPrefs
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.text.SimpleDateFormat
+import java.time.Instant
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 object WeatherCities {
     val all = listOf(
@@ -46,9 +50,9 @@ object WeatherCities {
 }
 
 /**
- * One process-wide weather feed (Open-Meteo, keyless) shared by Home's pill, the Weather screen and
- * the screensaver. The last good response is cached per city so a short outage keeps showing real,
- * recent numbers; anything older than [MAX_AGE_MS] is dropped rather than shown as current.
+ * One process-wide keyless weather feed shared by Home, the Weather screen and screensaver.
+ * Open-Meteo supplies the forecast detail; MET Norway independently corroborates the current
+ * temperature. The last good Open-Meteo response remains available through short outages.
  */
 class WeatherRepository private constructor(context: Context) {
     private val appContext = context.applicationContext
@@ -57,6 +61,7 @@ class WeatherRepository private constructor(context: Context) {
     private val http = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(10, TimeUnit.SECONDS)
+        .callTimeout(12, TimeUnit.SECONDS)
         .build()
     private val lock = Mutex()
     private val _snapshot = MutableStateFlow<WeatherSnapshot?>(null)
@@ -67,33 +72,79 @@ class WeatherRepository private constructor(context: Context) {
         _snapshot.value = cached(city)
     }
 
-    /** Fetches the selected city unless a fresh enough answer is already held. */
+    /** Fetches Open-Meteo at most every 15 minutes and MET Norway at most every 3 hours. */
     suspend fun refresh(force: Boolean = false) = lock.withLock {
         val city = WeatherCities.byId(launcherPrefs.state.value.weatherCity)
-        val held = _snapshot.value
-        if (!force && held != null && held.city.id == city.id && now() - held.fetchedAt < FRESH_MS) return@withLock
-        val body = withContext(Dispatchers.IO) { fetch(city) }
-        val fresh = body?.let { parse(city, it) }
-        if (fresh != null) {
-            prefs.edit().putString(key(city), body).putLong(key(city) + "_at", fresh.fetchedAt).apply()
-            _snapshot.value = fresh
-        } else if (held == null || held.city.id != city.id) {
-            _snapshot.value = cached(city)
+        val current = now()
+        val held = _snapshot.value?.takeIf { it.city.id == city.id }
+        val openDue = force || held == null || current - held.fetchedAt >= FRESH_MS
+        // A forced primary refresh must not violate MET Norway's per-location request interval.
+        val metDue = current - prefs.getLong(metAttemptKey(city), 0L) >= MET_INTERVAL_MS
+        if (!openDue && !metDue) {
+            val primary = held?.let(::openMeteoSnapshot) ?: cached(city)
+            val met = cachedMetNorway(city, current)?.let { parseMetNorway(it, current) }
+            primary?.let { _snapshot.value = applyTemperatureMerge(it, met) }
+            return@withLock
         }
+
+        // Providers fail independently. Parallel bounded calls avoid serial startup delay, and all
+        // network work is dispatched away from the main thread.
+        val (primary, metBody) = coroutineScope {
+            val openCall = if (openDue) async(Dispatchers.IO) { fetchOpenMeteo(city) } else null
+            val metCall = if (metDue) async(Dispatchers.IO) { fetchMetNorway(city) } else null
+            val openBody = openCall?.await()
+            val base = if (openBody != null) {
+                val parsed = parseOpenMeteo(city, openBody, current)
+                if (parsed != null) {
+                    prefs.edit().putString(key(city), openBody).putLong(key(city) + "_at", parsed.fetchedAt).apply()
+                    parsed
+                } else held?.let(::openMeteoSnapshot) ?: cached(city)
+            } else held?.let(::openMeteoSnapshot) ?: cached(city)
+            // Show the primary feed as soon as it arrives; the secondary source must not hold up
+            // first useful content. A current cached MET Norway point may already corroborate it.
+            val cachedObservation = cachedMetNorway(city, current)?.let { parseMetNorway(it, current) }
+            base?.let { _snapshot.value = applyTemperatureMerge(it, cachedObservation) }
+            base to metCall?.await()
+        }
+
+        if (metDue) {
+            // Record failed attempts too, so an outage cannot cause repeated requests every 15 min.
+            prefs.edit().putLong(metAttemptKey(city), current).apply()
+            if (metBody != null && parseMetNorway(metBody, current) != null) {
+                prefs.edit().putString(metBodyKey(city), metBody).putLong(metBodyKey(city) + "_at", current).apply()
+            }
+        }
+
+        val metObservation = metBody?.let { parseMetNorway(it, current) }
+            ?: cachedMetNorway(city, current)?.let { parseMetNorway(it, current) }
+        val merged = primary?.let { applyTemperatureMerge(it, metObservation) }
+        if (merged != null) _snapshot.value = merged
     }
 
     private fun now() = System.currentTimeMillis()
 
     private fun key(city: WeatherCity) = "wx_${city.id}"
+    private fun metBodyKey(city: WeatherCity) = "wx_met_${city.id}"
+    private fun metAttemptKey(city: WeatherCity) = "wx_met_${city.id}_attempt_at"
+
+    /** Recover the unblended baseline from disk before re-evaluating source agreement. */
+    private fun openMeteoSnapshot(snapshot: WeatherSnapshot): WeatherSnapshot =
+        if (snapshot.temperatureSource == TemperatureSource.Blended) cached(snapshot.city) ?: snapshot else snapshot
 
     private fun cached(city: WeatherCity): WeatherSnapshot? {
         val at = prefs.getLong(key(city) + "_at", 0L)
         if (now() - at > MAX_AGE_MS) return null
         val body = prefs.getString(key(city), null) ?: return null
-        return parse(city, body, fetchedAt = at)
+        return parseOpenMeteo(city, body, at)
     }
 
-    private fun fetch(city: WeatherCity): String? = try {
+    private fun cachedMetNorway(city: WeatherCity, now: Long): String? {
+        val at = prefs.getLong(metBodyKey(city) + "_at", 0L)
+        if (now - at > MET_CACHE_MAX_AGE_MS) return null
+        return prefs.getString(metBodyKey(city), null)
+    }
+
+    private fun fetchOpenMeteo(city: WeatherCity): String? = try {
         val url = "https://api.open-meteo.com/v1/forecast?latitude=${city.lat}&longitude=${city.lon}" +
             "&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,is_day," +
             "cloud_cover,pressure_msl,wind_speed_10m,wind_direction_10m" +
@@ -101,15 +152,41 @@ class WeatherRepository private constructor(context: Context) {
             "&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_probability_max" +
             "&timezone=auto&forecast_days=7&wind_speed_unit=kmh"
         val req = Request.Builder().url(url).header("Accept", "application/json").build()
-        http.newCall(req).execute().use { r ->
-            if (r.isSuccessful) r.body?.string() else null.also { Log.w(TAG, "HTTP ${r.code}") }
+        http.newCall(req).execute().use { response ->
+            if (response.isSuccessful) response.body?.string()
+            else null.also { Log.w(TAG, "Open-Meteo HTTP ${response.code}") }
         }
     } catch (e: IOException) {
-        Log.w(TAG, "Fetch failed", e)
+        Log.w(TAG, "Open-Meteo request failed", e)
         null
     }
 
-    private fun parse(city: WeatherCity, body: String, fetchedAt: Long = now()): WeatherSnapshot? = runCatching {
+    private fun fetchMetNorway(city: WeatherCity): String? = try {
+        val url = "https://api.met.no/weatherapi/locationforecast/2.0/compact?lat=${city.lat}&lon=${city.lon}"
+        val req = Request.Builder()
+            .url(url)
+            .header("Accept", "application/json")
+            // MET Norway requires a unique descriptive identifier; generic platform User-Agents are rejected.
+            .header("User-Agent", "tvhome/1.2 (https://github.com/Flow-Xev/tvhome)")
+            .build()
+        http.newCall(req).execute().use { response ->
+            if (response.isSuccessful) response.body?.string()
+            else null.also { Log.w(TAG, "MET Norway HTTP ${response.code}") }
+        }
+    } catch (e: IOException) {
+        Log.w(TAG, "MET Norway request failed", e)
+        null
+    }
+
+    private fun applyTemperatureMerge(primary: WeatherSnapshot, second: ProviderTemperature?): WeatherSnapshot {
+        val merge = WeatherMerge.temperature(
+            ProviderTemperature(primary.temp, primary.conditionTimeMs),
+            second,
+        )
+        return primary.copy(temp = merge.temperatureC, temperatureSource = merge.source)
+    }
+
+    private fun parseOpenMeteo(city: WeatherCity, body: String, fetchedAt: Long): WeatherSnapshot? = runCatching {
         val o = JSONObject(body)
         val offsetMs = o.optLong("utc_offset_seconds", 0L) * 1000L
         val cur = o.getJSONObject("current")
@@ -117,7 +194,9 @@ class WeatherRepository private constructor(context: Context) {
         val daily = o.getJSONObject("daily")
 
         val hTimes = hourly.getJSONArray("time")
-        val first = (0 until hTimes.length()).firstOrNull { localToEpoch(hTimes.getString(it), offsetMs) >= fetchedAt - HOUR_MS / 2 } ?: 0
+        val first = (0 until hTimes.length()).firstOrNull {
+            localToEpoch(hTimes.getString(it), offsetMs) >= fetchedAt - HOUR_MS / 2
+        } ?: 0
         val last = minOf(hTimes.length(), first + 24)
         val hours = (first until last).map { i ->
             HourForecast(
@@ -140,29 +219,45 @@ class WeatherRepository private constructor(context: Context) {
         }
         val vis = hourly.optJSONArray("visibility")?.takeIf { first < it.length() && !it.isNull(first) }?.getDouble(first)
         val uv = hourly.optJSONArray("uv_index")?.takeIf { first < it.length() && !it.isNull(first) }?.getDouble(first)
+        val currentTime = cur.optString("time").takeIf { it.isNotBlank() }
         WeatherSnapshot(
             city = city,
             fetchedAt = fetchedAt,
+            conditionTimeMs = currentTime?.let { localToEpoch(it, offsetMs) } ?: fetchedAt,
+            temperatureSource = TemperatureSource.OpenMeteo,
             utcOffsetSec = (offsetMs / 1000L).toInt(),
-            temp = Math.round(cur.getDouble("temperature_2m")).toInt(),
-            feelsLike = Math.round(cur.getDouble("apparent_temperature")).toInt(),
+            temp = cur.getDouble("temperature_2m").roundToInt(),
+            feelsLike = cur.getDouble("apparent_temperature").roundToInt(),
             code = cur.getInt("weather_code"),
             isDay = cur.optInt("is_day", 1) == 1,
             humidity = cur.optInt("relative_humidity_2m", 0),
-            windKmh = Math.round(cur.optDouble("wind_speed_10m", 0.0)).toInt(),
-            windDirDeg = Math.round(cur.optDouble("wind_direction_10m", 0.0)).toInt(),
-            pressureHpa = Math.round(cur.optDouble("pressure_msl", 0.0)).toInt(),
+            windKmh = cur.optDouble("wind_speed_10m", 0.0).roundToInt(),
+            windDirDeg = cur.optDouble("wind_direction_10m", 0.0).roundToInt(),
+            pressureHpa = cur.optDouble("pressure_msl", 0.0).roundToInt(),
             cloudCover = cur.optInt("cloud_cover", 0),
-            visibilityKm = vis?.let { Math.round(it / 1000.0).toInt() },
-            uvIndex = uv?.let { Math.round(it).toInt() },
+            visibilityKm = vis?.let { (it / 1000.0).roundToInt() },
+            uvIndex = uv?.let { it.roundToInt() },
             sunriseMin = minutesOfDay(daily.optJSONArray("sunrise")?.optString(0)),
             sunsetMin = minutesOfDay(daily.optJSONArray("sunset")?.optString(0)),
             hours = hours,
             days = days,
         )
-    }.onFailure { Log.w(TAG, "Parse failed", it) }.getOrNull()
+    }.onFailure { Log.w(TAG, "Open-Meteo parse failed", it) }.getOrNull()
 
-    private fun JSONArray.num(i: Int): Int = Math.round(getDouble(i)).toInt()
+    /** MET Norway's global compact JSON provides hourly point forecasts with UTC timestamps. */
+    private fun parseMetNorway(body: String, now: Long): ProviderTemperature? = runCatching {
+        val series = JSONObject(body).getJSONObject("properties").getJSONArray("timeseries")
+        val closest = (0 until series.length()).mapNotNull { i ->
+            val row = series.getJSONObject(i)
+            val at = Instant.parse(row.getString("time")).toEpochMilli()
+            val details = row.getJSONObject("data").getJSONObject("instant").getJSONObject("details")
+            val temperature = details.optDouble("air_temperature", Double.NaN)
+            if (!temperature.isFinite()) null else ProviderTemperature(temperature.roundToInt(), at)
+        }.minByOrNull { abs(it.forecastTimeMs - now) }
+        closest?.takeIf { abs(it.forecastTimeMs - now) <= WeatherMerge.MAX_TIME_DIFFERENCE_MS }
+    }.onFailure { Log.w(TAG, "MET Norway parse failed", it) }.getOrNull()
+
+    private fun JSONArray.num(i: Int): Int = getDouble(i).roundToInt()
 
     /** "2026-12-09T06:55" is local time at the city; [offsetMs] is that city's UTC offset. */
     private fun localToEpoch(local: String, offsetMs: Long): Long {
@@ -182,6 +277,9 @@ class WeatherRepository private constructor(context: Context) {
         private const val HOUR_MS = 60L * 60 * 1000
         private const val FRESH_MS = 15L * 60 * 1000
         private const val MAX_AGE_MS = 12L * HOUR_MS
+        /** MET Norway asks that global-location identical requests are not repeated sooner. */
+        private const val MET_INTERVAL_MS = 3L * HOUR_MS
+        private const val MET_CACHE_MAX_AGE_MS = 6L * HOUR_MS
 
         @Volatile private var instance: WeatherRepository? = null
 

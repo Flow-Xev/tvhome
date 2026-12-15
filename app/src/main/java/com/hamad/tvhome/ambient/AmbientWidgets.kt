@@ -197,6 +197,7 @@ fun PrayerWidget(nowMs: Long, is24h: Boolean, modifier: Modifier = Modifier) {
             Txt(snap.next.english, Value)
             Txt(clockText(snap.times.getValue(snap.next), is24h), Line)
             Txt(countdown(snap.minutesUntilNext), Small)
+            Txt("Baghdad · Jafari", Small, color = Ink.Tertiary)
         }
     }
 }
@@ -204,8 +205,16 @@ fun PrayerWidget(nowMs: Long, is24h: Boolean, modifier: Modifier = Modifier) {
 // ── 5 · Hourly ───────────────────────────────────────────────────────────────────────────────
 
 @Composable
-fun HourlyWidget(s: WeatherSnapshot, is24h: Boolean, modifier: Modifier = Modifier) {
-    val hours = s.hours.take(6)
+fun HourlyWidget(
+    s: WeatherSnapshot,
+    is24h: Boolean,
+    modifier: Modifier = Modifier,
+    nowMs: Long = System.currentTimeMillis(),
+) {
+    val start = hourlyStartIndex(s.hours.map { it.epochMs }, nowMs)
+    if (start < 0) return
+    val hours = s.hours.drop(start).take(6)
+    if (hours.isEmpty()) return
     GlassCard(modifier) {
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
             Txt("HOURLY", Tag)
@@ -213,7 +222,10 @@ fun HourlyWidget(s: WeatherSnapshot, is24h: Boolean, modifier: Modifier = Modifi
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 hours.forEachIndexed { i, h ->
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Txt(if (i == 0) "Now" else cityTime(if (is24h) "HH" else "h a", h.epochMs, s.utcOffsetSec), Small)
+                        Txt(
+                            if (h.epochMs <= nowMs) "Now" else cityTime(if (is24h) "HH" else "h a", h.epochMs, s.utcOffsetSec),
+                            Small,
+                        )
                         GlyphIcon(weatherGlyph(h.code, h.isDay), 24.dp)
                         Txt("${h.temp}°", Line)
                     }
@@ -311,15 +323,19 @@ private fun Compass(fromDeg: Int, size: Dp) {
 
 @Composable
 fun AirWidget(s: WeatherSnapshot, modifier: Modifier = Modifier) {
+    val stats = buildList {
+        if (s.humidity in 1..100) add("HUMIDITY" to "${s.humidity}%")
+        if (s.pressureHpa > 0) add("PRESSURE" to "${s.pressureHpa} hPa")
+        s.visibilityKm?.takeIf { it >= 0 }?.let { add("VISIBILITY" to "$it km") }
+        s.uvIndex?.takeIf { it >= 0 }?.let { add("UV INDEX" to it.toString()) }
+    }
     GlassCard(modifier) {
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceEvenly) {
-            Row(Modifier.fillMaxWidth()) {
-                Stat("HUMIDITY", "${s.humidity}%", Modifier.weight(1f))
-                Stat("PRESSURE", "${s.pressureHpa}", Modifier.weight(1f))
-            }
-            Row(Modifier.fillMaxWidth()) {
-                Stat("VISIBILITY", s.visibilityKm?.let { "$it km" } ?: "–", Modifier.weight(1f))
-                Stat("UV", s.uvIndex?.toString() ?: "–", Modifier.weight(1f))
+            stats.chunked(2).forEach { rowStats ->
+                Row(Modifier.fillMaxWidth()) {
+                    rowStats.forEach { (label, value) -> Stat(label, value, Modifier.weight(1f)) }
+                    if (rowStats.size == 1) Spacer(Modifier.weight(1f))
+                }
             }
         }
     }
