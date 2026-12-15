@@ -9,6 +9,7 @@ tvhome 1.2: Apple TV-style Android TV home screen.
 Signed release build, Android 8.0+. If an older tvhome with a different signature is installed, uninstall it first.
 
 Next:
+- New "Depth" screen saver: a huge Liquid Glass clock tucked behind a real mountain range, Pixel depth-wallpaper style. The sky, sun, moon and stars follow the live weather and time; the mountain is relit for night, sunrise, sunset and overcast; mist, rain and snow fall in front. Pick it in Settings > Screen Saver > Type.
 - Coming back from an app keeps the same hero and rows; a fresh lineup now loads only while the TV is asleep.
 - New remote button assignment "Clipboard" (Settings > Remote Buttons): press copies, double-press pastes, hold selects text in any app (Left/Right one character, Up/Down one word, OK copies, Back leaves).
 - Weather pill uses 3D Fluent weather emoji (MIT) with no background.

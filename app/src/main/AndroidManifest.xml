@@ -130,6 +130,21 @@
                 android:resource="@xml/ambient_dream" />
         </service>
 
+        <!-- Depth screen saver: liquid-glass clock tucked behind a mountain, sky and light follow the live weather. -->
+        <service
+            android:name=".ambient.DepthDreamService"
+            android:exported="true"
+            android:label="Depth"
+            android:permission="android.permission.BIND_DREAM_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.dreams.DreamService" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.dream"
+                android:resource="@xml/depth_dream" />
+        </service>
+
         <!-- Prayer-times dashboard screen saver (Jafari, follows the chosen city) with weather and BTC. -->
         <service
             android:name=".dashboard.PrayerDashboardDream"
