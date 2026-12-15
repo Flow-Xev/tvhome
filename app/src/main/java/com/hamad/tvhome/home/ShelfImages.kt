@@ -18,6 +18,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.launch
+import okio.Path.Companion.toOkioPath
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -65,7 +66,7 @@ object ShelfImages {
                 .memoryCache { MemoryCache.Builder().maxSizeBytes(MEMORY_BYTES).build() }
                 .diskCache {
                     DiskCache.Builder()
-                        .directory(ctx.cacheDir.resolve("home_images"))
+                        .directory(ctx.cacheDir.resolve("home_images").toOkioPath())
                         .maxSizeBytes(DISK_BYTES)
                         .build()
                         .also { cache ->
