@@ -129,7 +129,7 @@ fun DepthScreen() {
         // 1 · Sky. Recorded as the backdrop the glass clock frosts and saturates.
         Box(Modifier.fillMaxSize().layerBackdrop(backdrop)) {
             Box(Modifier.fillMaxSize().drift(clock, 4f, 1.05f)) {
-                WeatherScene(sky, colors, daylight, glow, sunArc, moonArc, clock)
+                WeatherScene(sky, colors, daylight, glow, sunArc, moonArc, clock, sideLanes = true)
             }
         }
 
@@ -210,13 +210,13 @@ internal data class DepthLight(
                 else -> 0.2f
             }
             val night = 1f - daylight
-            val bright = (0.2f + 0.8f * daylight) * dim
+            val bright = (0.5f + 0.5f * daylight) * dim
             // Moonlight is blue; sunrise and sunset paint the snow gold and rose.
             val warm = glow * clear
-            val r = bright * (1f - 0.25f * night + 0.22f * warm)
-            val g = bright * (1f - 0.12f * night - 0.02f * warm)
-            val b = bright * (1f + 0.22f * night - 0.2f * warm)
-            val sat = (if (sky == Sky.Clear || sky == Sky.PartlyCloudy) 1.08f else 0.78f) - 0.35f * night
+            val r = bright * (1f - 0.14f * night + 0.22f * warm)
+            val g = bright * (1f - 0.05f * night - 0.02f * warm)
+            val b = bright * (1f + 0.14f * night - 0.2f * warm)
+            val sat = (if (sky == Sky.Clear || sky == Sky.PartlyCloudy) 1.08f else 0.78f) - 0.2f * night
             val mist = when (sky) {
                 Sky.Fog -> 0.95f
                 Sky.Cloudy -> 0.4f
@@ -269,7 +269,7 @@ private fun DrawScope.drawMountain(image: ImageBitmap, light: DepthLight, colors
     drawRect(
         Brush.verticalGradient(
             0.55f to Color.Transparent,
-            1f to Color.Black.copy(alpha = 0.45f + 0.25f * light.night),
+            1f to Color.Black.copy(alpha = 0.4f + 0.05f * light.night),
             startY = 0f,
             endY = size.height,
         ),

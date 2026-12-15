@@ -57,13 +57,14 @@ fun WeatherScene(
     moonArc: Float,
     clock: LongState,
     modifier: Modifier = Modifier,
+    sideLanes: Boolean = false,
 ) {
     val recipe = remember(sky) { SceneRecipes.of(sky) }
     Box(
         modifier
             .fillMaxSize()
             .drawWithCache {
-                val scene = SceneBuffers(size.width, size.height, density, recipe, colors, daylight, glow, sunArc, moonArc)
+                val scene = SceneBuffers(size.width, size.height, density, recipe, colors, daylight, glow, sunArc, moonArc, sideLanes)
                 onDrawBehind { scene.draw(this, clock.longValue / 1e9) }
             },
     )
@@ -80,6 +81,8 @@ private class SceneBuffers(
     private val glow: Float,
     private val sunArc: Float,
     private val moonArc: Float,
+    /** Keep the sun and moon in the left and right thirds, clear of a centred clock. */
+    private val sideLanes: Boolean = false,
 ) {
     private val night = 1f - daylight
     private val skyBrush = Brush.verticalGradient(0f to colors.top, 0.55f to colors.mid, 1f to colors.bottom, startY = 0f, endY = h)
@@ -189,12 +192,17 @@ private class SceneBuffers(
         drawRect(vignette)
     }
 
+    /** First half of the arc climbs the left third, second half descends the right third. */
+    private fun lane(a: Float): Float = if (a < 0.5f) 0.07f + 0.22f * a else 0.71f + 0.22f * a
+
+    private fun laneY(a: Float): Float = 0.34f - 0.16f * sin(PI * a).toFloat()
+
     private fun DrawScope.celestial(t: Double) {
         val sunA = (daylight * r.celestial).coerceIn(0f, 1f)
         if (sunA > 0.01f) {
             val a = sunArc.coerceIn(0.02f, 0.98f)
-            val x = w * (0.12f + 0.76f * a)
-            val y = h * (0.62f - 0.5f * sin(PI * a).toFloat())
+            val x = if (sideLanes) w * lane(a) else w * (0.12f + 0.76f * a)
+            val y = if (sideLanes) h * laneY(a) else h * (0.62f - 0.5f * sin(PI * a).toFloat())
             val glowR = h * 0.3f
             translate(x, y) {
                 scale(glowR, glowR, Offset.Zero) { drawCircle(sunGlow, 1f, Offset.Zero, alpha = sunA) }
@@ -204,8 +212,8 @@ private class SceneBuffers(
         val moonA = (night * r.celestial).coerceIn(0f, 1f)
         if (moonA > 0.01f) {
             val a = moonArc.coerceIn(0.02f, 0.98f)
-            val x = w * (0.14f + 0.72f * a)
-            val y = h * (0.5f - 0.36f * sin(PI * a).toFloat())
+            val x = if (sideLanes) w * lane(a) else w * (0.14f + 0.72f * a)
+            val y = if (sideLanes) h * laneY(a) else h * (0.5f - 0.36f * sin(PI * a).toFloat())
             val glowR = h * 0.2f
             translate(x, y) {
                 scale(glowR, glowR, Offset.Zero) { drawCircle(moonGlow, 1f, Offset.Zero, alpha = moonA) }
