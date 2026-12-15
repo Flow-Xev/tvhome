@@ -3,9 +3,6 @@ package com.hamad.tvhome.ui
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -32,9 +29,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hamad.tvhome.HomeViewModel
 import com.hamad.tvhome.R
-import com.hamad.tvhome.dashboard.Glyph
-import com.hamad.tvhome.dashboard.GlyphIcon
-import com.hamad.tvhome.dashboard.weatherGlyph
 import com.hamad.tvhome.design.LiquidGlass.glass
 import com.hamad.tvhome.design.TvDims
 import com.hamad.tvhome.design.TvMotion
@@ -43,9 +37,6 @@ import com.hamad.tvhome.home.Bar
 import com.hamad.tvhome.home.Zone
 import com.hamad.tvhome.status.DeviceStatus
 import com.hamad.tvhome.status.rememberDeviceStatus
-import com.hamad.tvhome.ambient.localMinutes
-import com.hamad.tvhome.weather.DayCycle
-import com.hamad.tvhome.weather.SkyPalette
 import com.hamad.tvhome.weather.WeatherSnapshot
 
 private const val PRESS_DIP_WX = 0.94f
@@ -124,29 +115,34 @@ private fun WeatherPill(vm: HomeViewModel, w: WeatherSnapshot) {
 }
 
 /**
- * The pill's live weather image: a small sky painted from the real weather and time of day at the
- * city (the same palette as the screen saver), with the matching glyph on it. Drawn once per
- * weather update, never animated, so Home still idles at zero frames.
+ * The pill's weather emoji: a full-colour 3D weather emoji (Microsoft Fluent Emoji, MIT licence)
+ * on the glass itself, with no background disc. Static, so Home still idles at zero frames.
  */
 @Composable
 private fun WeatherThumb(w: WeatherSnapshot) {
-    val colors = remember(w) {
-        val minutes = localMinutes(System.currentTimeMillis(), w.utcOffsetSec)
-        SkyPalette.colors(
-            w.sky,
-            DayCycle.daylight(minutes, w.sunriseMin, w.sunsetMin),
-            DayCycle.glow(minutes, w.sunriseMin, w.sunsetMin),
-        )
-    }
-    Box(
-        Modifier
-            .size(34.dp)
-            .clip(CircleShape)
-            .background(Brush.verticalGradient(listOf(colors.top, colors.mid, colors.bottom))),
-        contentAlignment = Alignment.Center,
-    ) {
-        GlyphIcon(weatherGlyph(w.code, w.isDay), 30.dp)
-    }
+    WeatherEmoji(weatherEmoji(w.code, w.isDay), 28.dp)
+}
+
+@Composable
+private fun WeatherEmoji(drawable: Int, size: androidx.compose.ui.unit.Dp) {
+    Image(
+        painterResource(drawable),
+        contentDescription = null,
+        modifier = Modifier.size(size),
+    )
+}
+
+/** WMO weather code → emoji. Night swaps the sun for the crescent moon. */
+private fun weatherEmoji(code: Int, isDay: Boolean): Int = when (code) {
+    0 -> if (isDay) R.drawable.wx_sun else R.drawable.wx_crescent_moon
+    1 -> if (isDay) R.drawable.wx_sun_behind_small_cloud else R.drawable.wx_crescent_moon
+    2 -> if (isDay) R.drawable.wx_sun_behind_large_cloud else R.drawable.wx_cloud
+    3, 45, 48 -> R.drawable.wx_cloud
+    in 51..67 -> R.drawable.wx_cloud_with_rain
+    in 80..82 -> if (isDay) R.drawable.wx_sun_behind_rain_cloud else R.drawable.wx_cloud_with_rain
+    in 71..77, 85, 86 -> R.drawable.wx_cloud_with_snow
+    in 95..99 -> R.drawable.wx_cloud_with_lightning_and_rain
+    else -> R.drawable.wx_cloud
 }
 
 /** One glass pill (Wi-Fi, or Bluetooth) at the top-right; focus, tap and press match the weather pill. */
@@ -209,7 +205,7 @@ private fun WeatherPillLoading(vm: HomeViewModel) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        GlyphIcon(Glyph.PartlyCloudy, 24.dp)
+        WeatherEmoji(R.drawable.wx_sun_behind_small_cloud, 26.dp)
         BasicText("--\u00B0", style = Type.BarLabel, maxLines = 1)
     }
 }
