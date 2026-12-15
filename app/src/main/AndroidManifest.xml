@@ -130,7 +130,7 @@
                 android:resource="@xml/ambient_dream" />
         </service>
 
-        <!-- Prayer-times dashboard screen saver (Baghdad, Jafari) with weather and BTC. -->
+        <!-- Prayer-times dashboard screen saver (Jafari, follows the chosen city) with weather and BTC. -->
         <service
             android:name=".dashboard.PrayerDashboardDream"
             android:exported="true"

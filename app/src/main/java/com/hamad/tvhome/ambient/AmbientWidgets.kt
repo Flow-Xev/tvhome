@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -44,6 +45,7 @@ import com.hamad.tvhome.design.TvColors
 import com.hamad.tvhome.design.TvShapes
 import com.hamad.tvhome.design.TvType
 import com.hamad.tvhome.design.TvType.emphasized
+import com.hamad.tvhome.prayer.PrayerPlace
 import com.hamad.tvhome.prayer.PrayerSchedule
 import com.hamad.tvhome.weather.WeatherCodes
 import com.hamad.tvhome.weather.WeatherSnapshot
@@ -190,14 +192,15 @@ fun DateWidget(nowMs: Long, modifier: Modifier = Modifier) {
 
 @Composable
 fun PrayerWidget(nowMs: Long, is24h: Boolean, modifier: Modifier = Modifier) {
-    val snap = PrayerSchedule.at(nowMs)
+    val cfg = PrayerPlace.current(LocalContext.current, nowMs)
+    val snap = PrayerSchedule.at(nowMs, cfg)
     GlassCard(modifier) {
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
             Txt("NEXT PRAYER", Tag)
             Txt(snap.next.english, Value)
             Txt(clockText(snap.times.getValue(snap.next), is24h), Line)
             Txt(countdown(snap.minutesUntilNext), Small)
-            Txt("Baghdad · Jafari", Small, color = Ink.Tertiary)
+            Txt("${cfg.placeName} · Jafari", Small, color = Ink.Tertiary)
         }
     }
 }

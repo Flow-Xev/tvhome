@@ -40,7 +40,7 @@ private data class City(val name: String, val lat: Double, val lon: Double)
  * The last good response is cached so a short outage keeps showing real (recent) numbers; anything
  * older than [MAX_AGE_MS] is dropped rather than shown as current.
  */
-class DashboardData(context: Context) {
+class DashboardData(private val context: Context) {
     private val prefs = context.getSharedPreferences("dashboard", Context.MODE_PRIVATE)
     private val http = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
@@ -48,13 +48,16 @@ class DashboardData(context: Context) {
         .build()
 
     suspend fun weather(): List<CityWeather> = withContext(Dispatchers.IO) {
-        CITIES.mapNotNull { city ->
-            val key = "wx_${city.name}"
+        val selected = com.hamad.tvhome.weather.WeatherCities.byId(
+            com.hamad.tvhome.prefs.LauncherPrefs.get(context.applicationContext).state.value.weatherCity,
+        )
+        listOf(City(selected.name, selected.lat, selected.lon)).mapNotNull { city ->
+            val key = "wx_${selected.id}"
             val body = fetch(
                 "https://api.open-meteo.com/v1/forecast?latitude=${city.lat}&longitude=${city.lon}" +
                     "&current=temperature_2m,weather_code,is_day" +
                     "&daily=weather_code,temperature_2m_max,temperature_2m_min" +
-                    "&timezone=Asia%2FBaghdad&forecast_days=7",
+                    "&timezone=auto&forecast_days=7",
             )?.also { save(key, it) } ?: cached(key)
             body?.let { runCatching { parseWeather(city.name, JSONObject(it)) }.getOrNull() }
         }
@@ -152,9 +155,5 @@ class DashboardData(context: Context) {
         const val HOUR_MS = 60L * 60 * 1000
         const val BROWSER_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"
         const val MAX_AGE_MS = 12L * 60 * 60 * 1000
-        val CITIES = listOf(
-            City("بغداد", 33.3152, 44.3661),
-            City("البصرة", 30.5085, 47.7804),
-        )
     }
 }

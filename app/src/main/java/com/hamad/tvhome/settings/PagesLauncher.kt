@@ -190,7 +190,7 @@ internal fun screenSaverPage(c: SettingsController, p: LauncherSettings): PageSp
                 "prayer",
                 "Prayer Times",
                 c.onOff(p.aerialShowPrayerTimes),
-                footer = "Baghdad · Shia (Jafari) method — shown on the screen saver.",
+                footer = "Shia (Jafari) method for ${WeatherCities.byId(p.weatherCity).name} (the screen saver city) — shown on the screen saver.",
                 onClick = { c.prefs.update { it.copy(aerialShowPrayerTimes = !it.aerialShowPrayerTimes) } },
             ),
             Item(

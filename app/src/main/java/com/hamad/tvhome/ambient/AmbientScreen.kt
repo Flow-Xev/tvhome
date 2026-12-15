@@ -87,9 +87,9 @@ fun AmbientScreen() {
         Box(Modifier.fillMaxSize().layerBackdrop(glassBackdrop)) {
             if (snap != null) WeatherScene(sky, colors, daylight, glow, sunArc, moonArc, clock)
         }
-        // HIG safe area: 40 dp at the sides, 30 dp top and bottom.
-        val areaW = maxWidth.value - 80f
-        val areaH = maxHeight.value - 60f
+        // Safe area with overscan room; the wander and drift paths stay inside it (see AmbientLayoutTest).
+        val areaW = maxWidth.value - 2 * AmbientLayout.SAFE_X
+        val areaH = maxHeight.value - 2 * AmbientLayout.SAFE_Y
 
         val hoursAvailable = snap?.let { hourlyStartIndex(it.hours.map { hour -> hour.epochMs }, now.longValue) >= 0 } == true
         val airAvailable = snap?.let {
@@ -107,7 +107,7 @@ fun AmbientScreen() {
         CompositionLocalProvider(LocalGlassBackdrop provides glassBackdrop) {
         Box(
             Modifier
-                .offset(x = 40.dp, y = 30.dp)
+                .offset(x = AmbientLayout.SAFE_X.dp, y = AmbientLayout.SAFE_Y.dp)
                 .size(areaW.dp, areaH.dp)
                 .graphicsLayer {
                     val t = clock.longValue / 1e9

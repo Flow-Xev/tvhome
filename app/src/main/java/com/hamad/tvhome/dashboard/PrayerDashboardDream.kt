@@ -137,7 +137,7 @@ class PrayerDashboardDream : DreamService(), LifecycleOwner, SavedStateRegistryO
         val now = System.currentTimeMillis()
         val minute = (now / MINUTE_MS).toInt()
         val shift = SHIFTS[minute.mod(SHIFTS.size)]
-        state = DashboardState(DashboardClock.at(now), weather, instagram, shift.first.dp to shift.second.dp)
+        state = DashboardState(DashboardClock.at(now, com.hamad.tvhome.prayer.PrayerPlace.current(this, now)), weather, instagram, shift.first.dp to shift.second.dp)
     }
 
     private fun startVideo(clips: List<AerialClip>) {

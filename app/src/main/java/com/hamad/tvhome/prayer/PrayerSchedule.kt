@@ -16,10 +16,8 @@ data class PrayerSnapshot(
 }
 
 object PrayerSchedule {
-    private val iraq: TimeZone = TimeZone.getTimeZone("Asia/Baghdad")
-
     fun at(millis: Long, cfg: PrayerConfig = PrayerConfig.BaghdadJafari): PrayerSnapshot {
-        val cal = Calendar.getInstance(iraq).apply { timeInMillis = millis }
+        val cal = Calendar.getInstance(cfg.zone).apply { timeInMillis = millis }
         val today = PrayerTimes.forDay(cal[Calendar.YEAR], cal[Calendar.MONTH] + 1, cal[Calendar.DAY_OF_MONTH], cfg)
         val nowMin = cal[Calendar.HOUR_OF_DAY] * 60 + cal[Calendar.MINUTE]
 

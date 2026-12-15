@@ -19,7 +19,7 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Baghdad prayer times for the idle screen, as a tvOS dark-glass card. Plain Views refreshed once a
+ * Prayer times for the chosen city on the idle screen, as a tvOS dark-glass card. Plain Views refreshed once a
  * minute by the caller — nothing animates per frame. Arabic labels, Western digits.
  */
 class PrayerPanel(private val context: Context) {
@@ -75,7 +75,8 @@ class PrayerPanel(private val context: Context) {
         val clockSet = java.util.Calendar.getInstance().apply { timeInMillis = nowMillis }[java.util.Calendar.YEAR] >= MIN_VALID_YEAR
         view.visibility = if (clockSet) View.VISIBLE else View.GONE
         if (!clockSet) return
-        val s = PrayerSchedule.at(nowMillis)
+        val cfg = PrayerPlace.current(context, nowMillis)
+        val s = PrayerSchedule.at(nowMillis, cfg)
         val now = s.current
         if (now != null) {
             eyebrow.text = "حان الآن وقت صلاة"
@@ -83,10 +84,10 @@ class PrayerPanel(private val context: Context) {
             nextTime.text = clock(s.times.getValue(now))
             countdown.text = "${s.next.arabic} بعد ${duration(s.minutesUntilNext)}"
         } else {
-            eyebrow.text = if (s.next.isPrayer) "الصلاة القادمة · بغداد" else "الشروق · بغداد"
+            eyebrow.text = if (s.next.isPrayer) "الصلاة القادمة · ${cfg.placeName}" else "الشروق · ${cfg.placeName}"
             nextName.text = s.next.arabic
             // After Isha the next row is tomorrow's Fajr; its clock time is now + countdown.
-            nextTime.text = clock((minutesNow(nowMillis) + s.minutesUntilNext) % (24 * 60))
+            nextTime.text = clock((minutesNow(nowMillis, cfg.zone) + s.minutesUntilNext) % (24 * 60))
             countdown.text = "بعد ${duration(s.minutesUntilNext)}"
         }
         val highlight = now ?: s.next
@@ -94,8 +95,8 @@ class PrayerPanel(private val context: Context) {
         dateLine.text = hijri(nowMillis)
     }
 
-    private fun minutesNow(millis: Long): Int {
-        val c = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("Asia/Baghdad")).apply { timeInMillis = millis }
+    private fun minutesNow(millis: Long, zone: java.util.TimeZone): Int {
+        val c = java.util.Calendar.getInstance(zone).apply { timeInMillis = millis }
         return c[java.util.Calendar.HOUR_OF_DAY] * 60 + c[java.util.Calendar.MINUTE]
     }
 

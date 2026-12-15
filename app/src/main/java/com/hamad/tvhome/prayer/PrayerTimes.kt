@@ -31,8 +31,25 @@ data class PrayerConfig(
     val maghribAngle: Double,
     /** Shadow factor: 1 = standard (Shafi'i/Jafari), 2 = Hanafi. */
     val asrFactor: Int = 1,
+    /** IANA zone the times are shown in, and the place name shown beside them. */
+    val zoneId: String = "Asia/Baghdad",
+    val placeName: String = "Baghdad",
 ) {
+    val zone: java.util.TimeZone get() = java.util.TimeZone.getTimeZone(zoneId)
+
     companion object {
+        /** Same Jafari angles as Baghdad, but for the chosen city and its own clock (including DST). */
+        fun jafariFor(city: com.hamad.tvhome.weather.WeatherCity, millis: Long = System.currentTimeMillis()): PrayerConfig {
+            val tz = java.util.TimeZone.getTimeZone(city.tz)
+            return BaghdadJafari.copy(
+                latitude = city.lat,
+                longitude = city.lon,
+                utcOffsetHours = tz.getOffset(millis) / 3_600_000.0,
+                zoneId = city.tz,
+                placeName = city.name,
+            )
+        }
+
         /** Baghdad with the Shia Ithna-Ashari (Leva Institute, Qum) method: Fajr 16°, Maghrib 4°, Isha 14°. */
         val BaghdadJafari = PrayerConfig(
             latitude = 33.3152,

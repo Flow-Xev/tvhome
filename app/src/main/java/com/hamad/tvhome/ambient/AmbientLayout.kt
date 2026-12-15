@@ -4,18 +4,21 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
-/** The ten screen-saver widgets. [span] is how many of the four grid columns the card takes. */
-enum class AmbientWidget(val id: String, val title: String, val span: Int, val blurb: String) {
-    Weather("weather", "Weather", 2, "Temperature, conditions, high and low"),
-    Time("time", "Time", 2, "A large clock with a greeting"),
-    Date("date", "Date", 1, "Day, month and weekday"),
-    Prayer("prayer", "Prayer Times", 1, "Next prayer and countdown (Baghdad, Jafari)"),
-    Hourly("hourly", "Hourly Forecast", 2, "The next six hours"),
-    Week("week", "5-Day Forecast", 2, "Highs and lows for the week"),
-    Wind("wind", "Wind", 1, "Speed and direction"),
+/**
+ * The ten screen-saver widgets. [span] is how many of the four grid columns the card is given;
+ * [prefW] is the widest the pill needs to be (dp), so a card with little in it is not stretched across its columns.
+ */
+enum class AmbientWidget(val id: String, val title: String, val span: Int, val blurb: String, val prefW: Float = Float.MAX_VALUE) {
+    Weather("weather", "Weather", 2, "Temperature, conditions, high and low", 300.0f),
+    Time("time", "Time", 2, "A large clock with a greeting", 230.0f),
+    Date("date", "Date", 1, "Day, month and weekday", 150.0f),
+    Prayer("prayer", "Prayer Times", 1, "Next prayer and countdown (Jafari, for your city)"),
+    Hourly("hourly", "Hourly Forecast", 2, "The next six hours", 380.0f),
+    Week("week", "5-Day Forecast", 2, "Highs and lows for the week", 360.0f),
+    Wind("wind", "Wind", 1, "Speed and direction", 170.0f),
     Air("air", "Conditions", 1, "Humidity, pressure, visibility and UV"),
     Sun("sun", "Sun", 1, "Sunrise, sunset and the sun's path"),
-    Moon("moon", "Moon", 1, "Current lunar phase");
+    Moon("moon", "Moon", 1, "Current lunar phase", 170.0f);
 
     companion object {
         fun byId(id: String): AmbientWidget? = entries.firstOrNull { it.id == id }
@@ -32,6 +35,10 @@ data class Slot(val widget: AmbientWidget, val x: Float, val y: Float, val w: Fl
 object AmbientLayout {
     const val COLS = 4
     const val GUTTER = 24f
+
+    /** Keep-clear margins (dp). Wider than the HIG 40/30 so TVs that overscan do not crop the cards. */
+    const val SAFE_X = 56f
+    const val SAFE_Y = 44f
     const val MAX_ROW_H = 260f
 
     /** Packs consecutive widgets into the fewest rows, balancing leftover columns between rows. */
@@ -75,11 +82,14 @@ object AmbientLayout {
             val used = row.sumOf { it.span }
             var cursor = (COLS - used) * cellW / 2f
             for (widget in row) {
+                val allotted = widget.span * cellW - GUTTER
+                val cardW = minOf(allotted, widget.prefW)
                 out += Slot(
                     widget = widget,
-                    x = cursor + GUTTER / 2f,
+                    // A pill narrower than its columns sits in the middle of them.
+                    x = cursor + GUTTER / 2f + (allotted - cardW) / 2f,
                     y = top + r * rowH + GUTTER / 2f,
-                    w = widget.span * cellW - GUTTER,
+                    w = cardW,
                     h = rowH - GUTTER,
                 )
                 cursor += widget.span * cellW
@@ -149,7 +159,7 @@ object Drift {
  * The whole block of cards also travels round a slow ellipse at a steady speed, so it never stops
  * or turns back: every card is always moving, and no pixel stays lit in one place long enough to
  * burn in. A card's own drift is slower than this (see [Drift]), so it can never cancel the
- * travel out. The path stays inside the safe margins (40 dp at the sides, 30 dp top and bottom,
+ * travel out. The path stays inside the safe margins (SAFE_X and SAFE_Y,
  * plus half the gutter the cards already leave).
  */
 object Wander {

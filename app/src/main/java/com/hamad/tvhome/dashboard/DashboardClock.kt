@@ -6,9 +6,8 @@ import com.hamad.tvhome.prayer.Prayer
 import com.hamad.tvhome.prayer.PrayerConfig
 import com.hamad.tvhome.prayer.PrayerTimes
 import java.util.Calendar
-import java.util.TimeZone
 
-/** Everything time-derived the dashboard shows, computed for one instant in Baghdad. */
+/** Everything time-derived the dashboard shows, computed for one instant in the chosen city. */
 data class DashboardMoment(
     val minuteOfDay: Int,
     val gregorian: String,
@@ -24,7 +23,6 @@ data class DashboardMoment(
 )
 
 object DashboardClock {
-    private val zone: TimeZone = TimeZone.getTimeZone("Asia/Baghdad")
     private val five = listOf(Prayer.Fajr, Prayer.Dhuhr, Prayer.Asr, Prayer.Maghrib, Prayer.Isha)
     private val hijriMonths = listOf(
         "محرم", "صفر", "ربيع الأول", "ربيع الآخر", "جمادى الأولى", "جمادى الآخرة",
@@ -34,7 +32,7 @@ object DashboardClock {
     private const val RAMADAN = 8
 
     fun at(millis: Long, cfg: PrayerConfig = PrayerConfig.BaghdadJafari): DashboardMoment {
-        val cal = Calendar.getInstance(zone).apply { timeInMillis = millis }
+        val cal = Calendar.getInstance(cfg.zone).apply { timeInMillis = millis }
         val now = cal[Calendar.HOUR_OF_DAY] * 60 + cal[Calendar.MINUTE]
         val today = timesFor(cal, 0, cfg)
         val prayers = five.map { it to today.getValue(it) }
@@ -53,8 +51,8 @@ object DashboardClock {
         return DashboardMoment(
             minuteOfDay = now,
             gregorian = ArabicText.gregorian(cal[Calendar.DAY_OF_WEEK] - 1, cal[Calendar.DAY_OF_MONTH], cal[Calendar.MONTH]),
-            hijri = hijri(millis),
-            daysToRamadan = daysToRamadan(millis),
+            hijri = hijri(millis, cfg.zoneId),
+            daysToRamadan = daysToRamadan(millis, cfg.zoneId),
             prayers = prayers,
             next = next,
             nextAt = nextAt,
@@ -69,19 +67,19 @@ object DashboardClock {
         return PrayerTimes.forDay(c[Calendar.YEAR], c[Calendar.MONTH] + 1, c[Calendar.DAY_OF_MONTH], cfg)
     }
 
-    private fun islamic(millis: Long) = IslamicCalendar(android.icu.util.TimeZone.getTimeZone("Asia/Baghdad"), ULocale("ar")).apply {
+    private fun islamic(millis: Long, zoneId: String) = IslamicCalendar(android.icu.util.TimeZone.getTimeZone(zoneId), ULocale("ar")).apply {
         calculationType = IslamicCalendar.CalculationType.ISLAMIC_UMALQURA
         timeInMillis = millis
     }
 
-    private fun hijri(millis: Long): String = runCatching {
-        val c = islamic(millis)
+    private fun hijri(millis: Long, zoneId: String): String = runCatching {
+        val c = islamic(millis, zoneId)
         "${ArabicText.digits(c[IslamicCalendar.DAY_OF_MONTH])} ${hijriMonths[c[IslamicCalendar.MONTH]]} ${ArabicText.digits(c[IslamicCalendar.EXTENDED_YEAR])} هـ"
     }.getOrDefault("")
 
     /** Whole days from today until 1 Ramadan (Umm al-Qura); null during Ramadan itself. */
-    private fun daysToRamadan(millis: Long): Int? = runCatching {
-        val today = islamic(millis).apply {
+    private fun daysToRamadan(millis: Long, zoneId: String): Int? = runCatching {
+        val today = islamic(millis, zoneId).apply {
             set(IslamicCalendar.HOUR_OF_DAY, 0); set(IslamicCalendar.MINUTE, 0)
             set(IslamicCalendar.SECOND, 0); set(IslamicCalendar.MILLISECOND, 0)
         }

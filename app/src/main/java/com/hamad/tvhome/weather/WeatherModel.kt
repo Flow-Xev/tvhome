@@ -6,7 +6,7 @@ import androidx.compose.ui.graphics.lerp
 /** What the sky is doing, collapsed from WMO weather codes into the scenes the screensaver can draw. */
 enum class Sky { Clear, PartlyCloudy, Cloudy, Fog, Drizzle, Rain, Thunder, Snow }
 
-data class WeatherCity(val id: String, val name: String, val lat: Double, val lon: Double)
+data class WeatherCity(val id: String, val name: String, val lat: Double, val lon: Double, val tz: String = "Asia/Baghdad")
 
 data class HourForecast(val epochMs: Long, val temp: Int, val code: Int, val rainChance: Int, val isDay: Boolean)
 

@@ -29,6 +29,28 @@ class AmbientLayoutTest {
         assertTrue(AmbientLayout.GUTTER > 2 * Drift.AMP_Y)
     }
 
+    @Test fun wanderAndDriftNeverCarryCardsPastTheSafeMargin() {
+        val slack = 8f // always keep a little clear of the edge
+        assertTrue(Wander.AMP_X + Drift.AMP_X <= AmbientLayout.SAFE_X + AmbientLayout.GUTTER / 2 - slack)
+        assertTrue(Wander.AMP_Y + Drift.AMP_Y <= AmbientLayout.SAFE_Y + AmbientLayout.GUTTER / 2 - slack)
+    }
+
+    @Test fun pillsAreNoWiderThanTheirContentNeeds() {
+        val slots = AmbientLayout.place(AmbientLayout.pack(all), 848f, 452f)
+        slots.forEach { assertTrue("${it.widget} is ${it.w} dp wide", it.w <= it.widget.prefW) }
+        assertTrue(slots.first { it.widget == AmbientWidget.Time }.w <= 230f)
+        assertTrue(slots.first { it.widget == AmbientWidget.Weather }.w <= 300f)
+    }
+
+    @Test fun aNarrowPillStaysCentredInItsColumns() {
+        val rows = listOf(listOf(AmbientWidget.Time, AmbientWidget.Weather))
+        val slots = AmbientLayout.place(rows, 848f, 452f)
+        val centre = slots.map { it.x + it.w / 2f }
+        // Time owns columns 0-1 and Weather columns 2-3; each pill is centred on its own columns.
+        assertEquals(848f / 4f, centre[0], 0.01f)
+        assertEquals(848f * 3f / 4f, centre[1], 0.01f)
+    }
+
     @Test fun slotsStayInsideTheAreaAndDoNotOverlap() {
         val slots = AmbientLayout.place(AmbientLayout.pack(all), 880f, 480f)
         slots.forEach {

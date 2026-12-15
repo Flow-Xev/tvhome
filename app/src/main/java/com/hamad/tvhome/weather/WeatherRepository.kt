@@ -26,11 +26,11 @@ import kotlin.math.roundToInt
 
 object WeatherCities {
     val all = listOf(
-        WeatherCity("anantnag", "Anantnag", 33.7311, 75.1487),
-        WeatherCity("srinagar", "Srinagar", 34.0837, 74.7973),
-        WeatherCity("jammu", "Jammu", 32.7266, 74.8570),
-        WeatherCity("delhi", "Delhi", 28.6139, 77.2090),
-        WeatherCity("mumbai", "Mumbai", 19.0760, 72.8777),
+        WeatherCity("anantnag", "Anantnag", 33.7311, 75.1487, "Asia/Kolkata"),
+        WeatherCity("srinagar", "Srinagar", 34.0837, 74.7973, "Asia/Kolkata"),
+        WeatherCity("jammu", "Jammu", 32.7266, 74.8570, "Asia/Kolkata"),
+        WeatherCity("delhi", "Delhi", 28.6139, 77.2090, "Asia/Kolkata"),
+        WeatherCity("mumbai", "Mumbai", 19.0760, 72.8777, "Asia/Kolkata"),
         WeatherCity("baghdad", "Baghdad", 33.3152, 44.3661),
         WeatherCity("basra", "Basra", 30.5085, 47.7804),
         WeatherCity("erbil", "Erbil", 36.1912, 44.0092),
@@ -40,10 +40,10 @@ object WeatherCities {
         WeatherCity("kirkuk", "Kirkuk", 35.4681, 44.3922),
         WeatherCity("sulaymaniyah", "Sulaymaniyah", 35.5613, 45.4300),
         WeatherCity("nasiriyah", "Nasiriyah", 31.0580, 46.2573),
-        WeatherCity("dubai", "Dubai", 25.2048, 55.2708),
-        WeatherCity("riyadh", "Riyadh", 24.7136, 46.6753),
-        WeatherCity("istanbul", "Istanbul", 41.0082, 28.9784),
-        WeatherCity("london", "London", 51.5072, -0.1276),
+        WeatherCity("dubai", "Dubai", 25.2048, 55.2708, "Asia/Dubai"),
+        WeatherCity("riyadh", "Riyadh", 24.7136, 46.6753, "Asia/Riyadh"),
+        WeatherCity("istanbul", "Istanbul", 41.0082, 28.9784, "Europe/Istanbul"),
+        WeatherCity("london", "London", 51.5072, -0.1276, "Europe/London"),
     )
 
     fun byId(id: String): WeatherCity = all.firstOrNull { it.id == id } ?: all.first()
