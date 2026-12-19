@@ -58,6 +58,20 @@ internal fun appPage(c: SettingsController, p: LauncherSettings, pkg: String): P
                     c.refresh()
                 },
             ),
+            com.hamad.tvhome.lock.AppLockStore(c.context).isLocked(pkg).let { locked ->
+                Item(
+                    "lock",
+                    "Lock App",
+                    c.onOff(locked),
+                    footer = "Ask for the App Lock passcode every time this app opens.",
+                    onClick = {
+                        c.open(
+                            if (locked) com.hamad.tvhome.lock.AppLockActivity.remove(c.context, pkg)
+                            else com.hamad.tvhome.lock.AppLockActivity.lock(c.context, pkg),
+                        )
+                    },
+                )
+            },
             Item(
                 "hide",
                 c.s(R.string.settings_app_hide),

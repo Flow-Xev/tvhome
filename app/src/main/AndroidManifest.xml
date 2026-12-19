@@ -82,6 +82,16 @@
             android:screenOrientation="landscape"
             android:taskAffinity="com.hamad.tvhome.weather" />
 
+        <!-- App Lock passcode screen (number keys + on-screen keypad). -->
+        <activity
+            android:name=".lock.AppLockActivity"
+            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|smallestScreenSize|uiMode|density|fontScale"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:screenOrientation="landscape"
+            android:taskAffinity="com.hamad.tvhome.lock" />
+
         <activity android:name=".system.ButtonsActivity" android:process=":system"
             android:exported="false" android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
 

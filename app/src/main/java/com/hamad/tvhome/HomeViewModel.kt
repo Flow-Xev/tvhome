@@ -41,6 +41,8 @@ enum class SheetAction(val label: String, val destructive: Boolean = false) {
     Move("Move"),
     Hide("Hide App"),
     Info("App Info"),
+    Lock("Lock App"),
+    Unlock("Unlock App"),
     Uninstall("Uninstall", destructive = true),
     Cancel("Cancel"),
 }
@@ -757,6 +759,10 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
             if (!fromEditing) add(SheetAction.Move)
             if (!app.isPseudo) add(SheetAction.Hide)
             if (!app.isPseudo) add(SheetAction.Info)
+            if (!app.isPseudo) {
+                val locked = com.hamad.tvhome.lock.AppLockStore(getApplication()).isLocked(app.packageName)
+                add(if (locked) SheetAction.Unlock else SheetAction.Lock)
+            }
             if (app.isRemovable) add(SheetAction.Uninstall)
             add(SheetAction.Cancel)
         }
@@ -782,6 +788,8 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 )
             }
+            SheetAction.Lock -> _intents.tryEmit(com.hamad.tvhome.lock.AppLockActivity.lock(getApplication(), app.packageName))
+            SheetAction.Unlock -> _intents.tryEmit(com.hamad.tvhome.lock.AppLockActivity.remove(getApplication(), app.packageName))
             SheetAction.Cancel -> Unit
         }
     }

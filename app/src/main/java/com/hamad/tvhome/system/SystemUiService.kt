@@ -169,10 +169,38 @@ class SystemUiService : AccessibilityService() {
             }
             return
         }
+        guardLockedApp(pkg, cls)
         if (pkg == packageName || pkg in TRANSIENT_PACKAGES) return
         session.removeAll { it.packageName == pkg }
         session.addFirst(Usage(pkg, System.currentTimeMillis()))
         while (session.size > SESSION_LIMIT) session.removeLast()
+    }
+
+    // ---- App Lock ----------------------------------------------------------------------------
+
+    private val appLock by lazy { com.hamad.tvhome.lock.AppLockStore(this) }
+    private var lastGuard = ""
+    private var lastGuardAt = 0L
+
+    /**
+     * Any way a locked app reaches the front (Recents, another launcher, a voice assistant, a
+     * deep link) shows the passcode screen over it. Leaving the app locks it again.
+     */
+    private fun guardLockedApp(pkg: String, cls: String) {
+        if (pkg in TRANSIENT_PACKAGES || cls.contains("Keyboard", ignoreCase = true) || pkg.contains("inputmethod")) return
+        if (pkg == packageName) {
+            // Back on Home: everything opened with the passcode locks again
+            if (cls.endsWith("MainActivity")) appLock.relockAllExcept(null)
+            return
+        }
+        appLock.relockAllExcept(pkg)
+        if (!appLock.needsPasscode(pkg)) return
+        val now = SystemClock.uptimeMillis()
+        if (pkg == lastGuard && now - lastGuardAt < 1500) return
+        lastGuard = pkg
+        lastGuardAt = now
+        runCatching { startActivity(com.hamad.tvhome.lock.AppLockActivity.guard(this, pkg)) }
+            .onFailure { Log.w(TAG, "App Lock screen failed for $pkg", it) }
     }
 
     // ---- Key routing -------------------------------------------------------------------------
@@ -435,7 +463,9 @@ class SystemUiService : AccessibilityService() {
     private fun openCard(card: SwitcherCard) {
         when (card) {
             is SwitcherCard.Home -> goHome()
-            is SwitcherCard.App -> runCatching { startActivity(card.entry.launchIntent) }
+            is SwitcherCard.App -> runCatching {
+                if (!com.hamad.tvhome.lock.AppLock.interceptStart(this, card.entry.launchIntent)) startActivity(card.entry.launchIntent)
+            }
                 .onFailure { Log.w(TAG, "Cannot open ${card.entry.packageName}", it) }
         }
         closeOverlay()

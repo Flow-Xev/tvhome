@@ -92,6 +92,7 @@ class SearchActivity : ComponentActivity(), SearchActions {
 
     private fun start(intent: Intent, launch: (Intent) -> Unit = ::startActivity): Boolean =
         try {
+            if (com.hamad.tvhome.lock.AppLock.interceptStart(this, intent)) return true
             launch(intent)
             true
         } catch (e: ActivityNotFoundException) {

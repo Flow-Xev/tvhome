@@ -110,6 +110,7 @@ class MainActivity : ComponentActivity() {
 
     private fun start(intent: Intent) {
         try {
+            if (com.hamad.tvhome.lock.AppLock.interceptStart(this, intent)) return
             startActivity(intent)
         } catch (e: ActivityNotFoundException) {
             Log.w("TvHome", "Cannot start $intent", e)

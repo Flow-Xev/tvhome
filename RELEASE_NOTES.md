@@ -15,3 +15,4 @@ Next:
 - New remote button assignment "Clipboard" (Settings > Remote Buttons): press copies, double-press pastes, hold selects text in any app (Left/Right one character, Up/Down one word, OK copies, Back leaves).
 - Weather pill uses 3D Fluent weather emoji (MIT) with no background.
 - Hero retries on its own if it fails to load.
+- App Lock: lock any app with a 4-digit passcode. Hold OK on an app > Lock App, or Settings > App Lock. The passcode screen works with the on-screen keypad and your remote's number keys (Delete/Back erase). A locked app asks every time it opens, even from Recents, voice assistants or other launchers; leaving it locks it again. Five wrong tries pauses entry for 30 seconds.

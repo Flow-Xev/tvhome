@@ -61,6 +61,15 @@ private fun rootPage(c: SettingsController): PageSpec {
             nav("home", R.string.settings_home_screen, Dest.HomeScreen),
             nav("remotes", R.string.settings_remotes, Dest.Remotes),
             nav("apps", R.string.settings_apps, Dest.Apps) { c.loadApps() },
+            com.hamad.tvhome.lock.AppLockStore(c.context).let { lock ->
+                Item(
+                    "applock",
+                    "App Lock",
+                    value = if (lock.hasPasscode) "${lock.lockedApps.size} locked" else c.onOff(false),
+                    chevron = true,
+                    onClick = { c.open(com.hamad.tvhome.lock.AppLockActivity.manage(c.context)) },
+                )
+            },
             nav("network", R.string.settings_network, Dest.Network, netValue),
             nav("system", R.string.settings_system, Dest.System),
         ),
