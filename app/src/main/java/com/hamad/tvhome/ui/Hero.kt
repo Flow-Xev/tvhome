@@ -63,9 +63,11 @@ private const val PRESS_DIP = 0.95f
 @Composable
 fun HeroDetails(vm: HomeViewModel, page: TabPage, modifier: Modifier = Modifier) {
     Box(modifier.fillMaxWidth().height(heroHeight(vm, page))) {
-        val item = page.heroItem
+        // Follows the artwork, not the page index: until the first picture is up, the glass
+        // placeholder holds the place instead of a title floating over the wrong (or no) art.
+        val item = page.shownHero?.takeIf { page.hero.isNotEmpty() }
         if (item == null) {
-            if (page.heroLoading) HeroPlaceholder(Modifier.align(Alignment.BottomStart))
+            if (page.heroLoading || page.hero.isNotEmpty()) HeroPlaceholder(Modifier.align(Alignment.BottomStart))
             return@Box
         }
         val focused by remember(page) { derivedStateOf { page.row == Zone.HERO } }

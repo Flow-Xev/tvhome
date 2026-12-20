@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.util.LruCache
@@ -37,16 +38,22 @@ import coil3.request.SuccessResult
 import coil3.toBitmap
 import com.hamad.tvhome.R
 import com.hamad.tvhome.design.TvColors
+import com.hamad.tvhome.home.HeroGeometry
+import com.hamad.tvhome.home.HeroItem
+import com.hamad.tvhome.home.HeroStore
 import com.hamad.tvhome.home.ShelfImages
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 private const val PARALLAX = 0.35f
 /** Fully scrolled into the rows the art has faded to black, so rows draw over nothing at all. */
 private const val MAX_DIM = 1f
 private const val DIM_STEPS = 48
+/** Preview → full picture of the same artwork: just long enough to hide the switch. */
+private const val SHARPEN_FADE_MS = 220
 
 @Stable
 private class BackdropState {
@@ -65,12 +72,13 @@ private class BackdropState {
         }.also { filters[step] = it }
     }
 
-    suspend fun show(next: ImageBitmap?) {
+    /** [sharpen]: the same picture at full resolution replacing its quick preview, so a short fade. */
+    suspend fun show(next: ImageBitmap?, sharpen: Boolean = false) {
         if (next == current && previous == null) return
         previous = current
         current = next
         fade.snapTo(0f)
-        fade.animateTo(1f, tween(Motion.HERO_FADE_MS))
+        fade.animateTo(1f, tween(if (sharpen) SHARPEN_FADE_MS else Motion.HERO_FADE_MS))
         previous = null
     }
 }
@@ -81,28 +89,55 @@ private class BackdropState {
  * darkens it through a colour filter and slides it up — both read in the draw phase only, so the
  * page scroll never recomposes or relayouts anything here.
  *
- * [scroll] is the page scroll in dp; [heroH] is the scroll at which the hero is fully dimmed.
- * [plain] draws the Apps tab's clean dark field instead.
+ * The art leads and the words follow: [onShown] reports which item's art the crossfade is
+ * bringing in, at the moment it starts, so the title block never shows one film over another
+ * film's picture while art is still downloading. The order of preference for every page is
+ * art already baked in memory → the kept offline copy → a quick 1280 preview that sharpens to the
+ * full picture → the designed wallpaper (with the real title over it) when no art can be had.
+ *
+ * [owner] is the page this hero belongs to; [scroll] is the page scroll in dp; [heroH] is the
+ * scroll at which the hero is fully dimmed. [plain] draws the Apps tab's clean dark field instead.
  */
 @Composable
-fun Backdrop(url: String?, plain: Boolean, scroll: () -> Float, heroH: Float, lifted: Boolean, modifier: Modifier = Modifier) {
+fun Backdrop(
+    item: HeroItem?,
+    owner: Any?,
+    plain: Boolean,
+    scroll: () -> Float,
+    heroH: Float,
+    lifted: Boolean,
+    onShown: (HeroItem?) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val context = LocalContext.current
     val state = remember { BackdropState() }
-    LaunchedEffect(url, lifted, plain) {
+    LaunchedEffect(owner, item, lifted, plain) {
         if (plain) return@LaunchedEffect state.show(null)
-        // Never an empty hero: no title yet (first start offline) shows the designed fallback, and
-        // art that fails to load keeps what is on screen instead of dropping to black.
-        if (url == null) return@LaunchedEffect state.show(HeroArt.fallback(context, lifted))
-        val art = try {
-            HeroArt.get(context, url, lifted)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            null
+        val url = item?.title?.heroUrl
+        // No title yet (first start offline) or a title without art: the designed wallpaper.
+        if (url == null) {
+            onShown(item)
+            return@LaunchedEffect state.show(HeroArt.fallback(context, lifted))
         }
+        HeroArt.peek(url, lifted)?.let {
+            onShown(item)
+            return@LaunchedEffect state.show(it)
+        }
+        val preview = safely { HeroArt.preview(context, url, lifted) }
+        if (preview != null) {
+            onShown(item)
+            state.show(preview)
+        }
+        val full = safely { HeroArt.get(context, url, lifted) }
         when {
-            art != null -> state.show(art)
-            state.current == null -> state.show(HeroArt.fallback(context, lifted))
+            full != null -> {
+                if (preview == null) onShown(item)
+                state.show(full, sharpen = preview != null)
+            }
+            preview == null -> {
+                onShown(item)
+                state.show(HeroArt.fallback(context, lifted))
+            }
         }
     }
     Spacer(
@@ -133,6 +168,14 @@ fun Backdrop(url: String?, plain: Boolean, scroll: () -> Float, heroH: Float, li
     )
 }
 
+private suspend fun <T> safely(block: suspend () -> T?): T? = try {
+    block()
+} catch (e: CancellationException) {
+    throw e
+} catch (e: Exception) {
+    null
+}
+
 private fun DrawScope.drawCover(image: ImageBitmap, ty: Float, alpha: Float, filter: ColorFilter?) {
     if (alpha <= 0f) return
     val scale = max(size.width / image.width, size.height / image.height)
@@ -148,23 +191,59 @@ private fun DrawScope.drawCover(image: ImageBitmap, ty: Float, alpha: Float, fil
 }
 
 /**
- * Hero artwork with its legibility scrims baked in once, off the main thread, then uploaded as an
- * opaque hardware bitmap. Drawing it costs one opaque full-screen pass per frame on low-end TV GPUs
- * instead of a bitmap plus three blended gradients. Holds the last few pages (~3.7 MB each).
+ * Hero artwork with its legibility scrims baked in once, off the main thread, at the panel's own
+ * resolution (1080p at most), then uploaded as an opaque hardware bitmap. Drawing it costs one
+ * opaque full-screen pass per frame on low-end TV GPUs instead of a bitmap plus three blended
+ * gradients, and every page is the same size whatever the source (sources run from 1280 to 4K).
  */
 object HeroArt {
     private val cache = LruCache<String, ImageBitmap>(CACHE_PAGES)
+
+    /** Art already baked for [url], without any work: lets a cached page appear on the same frame. */
+    fun peek(url: String, lifted: Boolean): ImageBitmap? = cache.get("$url|$lifted")
 
     /** [lifted]: the short Home banner, whose text sits higher, so the bottom shade starts higher. */
     suspend fun get(context: Context, url: String, lifted: Boolean): ImageBitmap? {
         val key = "$url|$lifted"
         cache.get(key)?.let { return it }
-        val result = SingletonImageLoader.get(context).execute(ShelfImages.backdrop(context, url))
-        val src = (result as? SuccessResult)?.image?.toBitmap() ?: return null
-        val baked = withContext(ShelfImages.background) { bake(src, lifted) }.asImageBitmap()
+        // The kept offline copy first: no network at all, and already shrunk to 1080p.
+        val src = HeroStore.localFor(context, url)?.let { load(context, it, attempts = 1) }
+            ?: load(context, url, attempts = if (url.startsWith("http")) NETWORK_ATTEMPTS else 1)
+            ?: return null
+        val baked = withContext(ShelfImages.background) { bake(context, src, lifted) }.asImageBitmap()
+        cache.put(key, baked)
+        mediumOf(url)?.let { cache.remove("$it|$lifted") }
+        return baked
+    }
+
+    /**
+     * A quick first picture while the full one (often a 1-2 MB 4K JPEG) downloads: the same
+     * artwork's 1280 rendition, about a tenth of the bytes. Null when the full art is already on
+     * disk or kept offline, since then it is about as fast to show the real thing.
+     */
+    suspend fun preview(context: Context, url: String, lifted: Boolean): ImageBitmap? {
+        val medium = mediumOf(url) ?: return null
+        if (ShelfImages.isOnDisk(context, url) || HeroStore.localFor(context, url) != null) return null
+        val key = "$medium|$lifted"
+        cache.get(key)?.let { return it }
+        val src = load(context, medium, attempts = 1) ?: return null
+        val baked = withContext(ShelfImages.background) { bake(context, src, lifted) }.asImageBitmap()
         cache.put(key, baked)
         return baked
     }
+
+    private suspend fun load(context: Context, url: String, attempts: Int): Bitmap? {
+        repeat(attempts) { i ->
+            val result = SingletonImageLoader.get(context).execute(ShelfImages.backdrop(context, url))
+            (result as? SuccessResult)?.image?.toBitmap()?.let { return it }
+            if (i < attempts - 1) delay(RETRY_BASE_MS * (i + 1))
+        }
+        return null
+    }
+
+    /** Metahub serves every backdrop in two renditions; only the large one has a cheaper twin. */
+    private fun mediumOf(url: String): String? =
+        if (url.contains(LARGE)) url.replace(LARGE, MEDIUM) else null
 
     /**
      * The hero when there is no title to show yet (first start without a network): the launcher's
@@ -179,20 +258,28 @@ object HeroArt {
                 val opts = android.graphics.BitmapFactory.Options().apply { inScaled = false }
                 val src = android.graphics.BitmapFactory.decodeResource(context.resources, R.drawable.depth_mountain, opts)
                     ?: return@runCatching null
-                bake(src, lifted, dim = FALLBACK_DIM)
+                bake(context, src, lifted, dim = FALLBACK_DIM)
             }.getOrNull()
         }?.asImageBitmap() ?: return null
         cache.put(key, baked)
         return baked
     }
 
-    private fun bake(src: Bitmap, lifted: Boolean, dim: Float = 0f): Bitmap {
-        val w = src.width.toFloat()
-        val h = src.height.toFloat()
-        val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+    private fun bake(context: Context, src: Bitmap, lifted: Boolean, dim: Float = 0f): Bitmap {
+        val dm = context.resources.displayMetrics
+        val (outW, outH) = HeroGeometry.bakeSize(dm.widthPixels, dm.heightPixels)
+        val w = outW.toFloat()
+        val h = outH.toFloat()
+        val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
-        canvas.drawBitmap(src, 0f, 0f, null)
-        val paint = Paint()
+        val crop = HeroGeometry.coverCrop(src.width, src.height, outW, outH)
+        canvas.drawBitmap(
+            src,
+            Rect(crop.left, crop.top, crop.left + crop.width, crop.top + crop.height),
+            Rect(0, 0, outW, outH),
+            Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG),
+        )
+        val paint = Paint(Paint.DITHER_FLAG)
         if (dim > 0f) canvas.drawColor(black(dim))
         fun shade(x0: Float, y0: Float, x1: Float, y1: Float, colors: IntArray, stops: FloatArray, rect: RectF) {
             paint.shader = LinearGradient(x0, y0, x1, y1, colors, stops, Shader.TileMode.CLAMP)
@@ -215,7 +302,12 @@ object HeroArt {
 
     private fun black(alpha: Float): Int = android.graphics.Color.argb((alpha * 255).roundToInt(), 0, 0, 0)
 
-    private const val CACHE_PAGES = 4
+    /** Current, next and previous pages for both banner heights, plus one quick preview. */
+    private const val CACHE_PAGES = 5
     /** Ambient level for the fallback wallpaper: present, but quieter than real artwork. */
     private const val FALLBACK_DIM = 0.35f
+    private const val NETWORK_ATTEMPTS = 3
+    private const val RETRY_BASE_MS = 1_200L
+    private const val LARGE = "/background/large/"
+    private const val MEDIUM = "/background/medium/"
 }

@@ -1,6 +1,8 @@
 package com.hamad.tvhome.home
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Log
 import coil3.SingletonImageLoader
@@ -9,11 +11,14 @@ import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
+import kotlin.math.roundToInt
 
 /**
  * The last hero stack that loaded, kept per tab in `filesDir/hero` (not the cache dir, so neither
@@ -24,6 +29,11 @@ import java.security.MessageDigest
 object HeroStore {
     private const val TAG = "HeroStore"
     private const val MAX_ITEMS = 12
+    /** Art written this recently may belong to a stack that is still being kept: never prune it. */
+    private const val PRUNE_GRACE_MS = 30L * 60 * 1000
+    private const val JPEG_QUALITY = 90
+    /** Every tab saves on its own coroutine; one lock so a prune never sees half a save. */
+    private val lock = Mutex()
 
     private fun root(ctx: Context) = File(ctx.applicationContext.filesDir, "hero").apply { mkdirs() }
     private fun images(ctx: Context) = File(root(ctx), "img").apply { mkdirs() }
@@ -52,14 +62,24 @@ object HeroStore {
      */
     suspend fun keep(ctx: Context, item: HeroItem): Boolean = withContext(Dispatchers.IO) {
         val url = item.title.heroUrl ?: return@withContext false
-        if (!persist(ctx, url)) return@withContext false
-        item.logoUrl?.let { persist(ctx, it) }
+        if (!persist(ctx, url, backdrop = true)) return@withContext false
+        item.logoUrl?.let { persist(ctx, it, backdrop = false) }
         true
+    }
+
+    /** The private copy of [url], when one is kept (a file:// URI), so art loads with no network. */
+    suspend fun localFor(ctx: Context, url: String): String? = withContext(Dispatchers.IO) {
+        if (!url.startsWith("http")) return@withContext null
+        imageFile(ctx, url).takeIf { it.length() > 0 }?.let(::local)
     }
 
     /** Saves [items] (already kept) as [tab]'s stack, then deletes art no tab refers to any more. */
     suspend fun save(ctx: Context, tab: Tab, items: List<HeroItem>) = withContext(Dispatchers.IO) {
         if (items.isEmpty()) return@withContext
+        lock.withLock { saveLocked(ctx, tab, items) }
+    }
+
+    private fun saveLocked(ctx: Context, tab: Tab, items: List<HeroItem>) {
         runCatching {
             val arr = JSONArray()
             items.take(MAX_ITEMS).forEach { arr.put(encode(it)) }
@@ -85,13 +105,21 @@ object HeroStore {
                 }
             }
         }
-        images(ctx).listFiles()?.forEach { if (it.name !in keep) it.delete() }
+        // Another tab may be keeping new art right now (it saves its stack only when done), so
+        // only art that is both unreferenced and old goes. Without the grace period one tab's
+        // save deleted the art another tab had just downloaded, and that tab's saved stack came
+        // back empty the next time the box started offline.
+        val cutoff = System.currentTimeMillis() - PRUNE_GRACE_MS
+        images(ctx).listFiles()?.forEach {
+            if (it.name !in keep && it.lastModified() < cutoff) it.delete()
+        }
     }
 
-    private suspend fun persist(ctx: Context, url: String): Boolean {
+    private suspend fun persist(ctx: Context, url: String, backdrop: Boolean): Boolean {
         val dst = imageFile(ctx, url)
-        if (dst.length() > 0) return true
-        if (copyFromCoil(ctx, url, dst)) return true
+        // Touched on reuse too, so a concurrent prune treats it as in use (see PRUNE_GRACE_MS).
+        if (dst.length() > 0) return true.also { dst.setLastModified(System.currentTimeMillis()) }
+        if (copyFromCoil(ctx, url, dst)) return true.also { if (backdrop) shrink(dst) }
         // Not in Coil's disk cache yet: fetch it there (tiny decode, nothing kept in memory), then copy.
         val request = ImageRequest.Builder(ctx)
             .data(url)
@@ -106,7 +134,33 @@ object HeroStore {
         } catch (e: Exception) {
             false
         }
-        return ok && copyFromCoil(ctx, url, dst)
+        return (ok && copyFromCoil(ctx, url, dst)).also { if (it && backdrop) shrink(dst) }
+    }
+
+    /**
+     * Many sources are 4K JPEGs of 1-2 MB. The kept copy only ever fills a 1080p screen, so it is
+     * re-encoded at that size: a quarter of the storage, and an offline cold start decodes a
+     * quarter of the pixels before the hero appears. A copy that can't be shrunk stays as it is.
+     */
+    private fun shrink(file: File) {
+        runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.path, bounds)
+            val w = bounds.outWidth
+            val h = bounds.outHeight
+            if (w <= HeroGeometry.MAX_W || h <= 0) return
+            var sample = 1
+            while (w / (sample * 2) >= HeroGeometry.MAX_W) sample *= 2
+            val src = BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return
+            val outW = HeroGeometry.MAX_W
+            val outH = (h.toFloat() * outW / w).roundToInt().coerceAtLeast(1)
+            val scaled = if (src.width == outW) src else Bitmap.createScaledBitmap(src, outW, outH, true)
+            val tmp = File(file.parentFile, file.name + ".tmp")
+            tmp.outputStream().use { scaled.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, it) }
+            if (scaled !== src) scaled.recycle()
+            src.recycle()
+            if (tmp.length() > 0) tmp.renameTo(file) else tmp.delete()
+        }.onFailure { Log.w(TAG, "Shrinking hero art failed", it) }
     }
 
     private fun copyFromCoil(ctx: Context, url: String, dst: File): Boolean {

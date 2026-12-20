@@ -203,25 +203,34 @@ private fun scrollTarget(vm: HomeViewModel, page: TabPage): Float {
 
 @Composable
 private fun HeroBackdrop(vm: HomeViewModel, page: TabPage, scroll: Animatable<Float, *>) {
-    val url = if (page.tab == Tab.Apps) null else page.heroItem?.title?.heroUrl
+    val item = if (page.tab == Tab.Apps) null else page.heroItem
     Backdrop(
-        url = url,
+        item = item,
+        owner = page,
         plain = page.tab == Tab.Apps,
         scroll = { if (page.tab == Tab.Apps) 0f else scroll.value },
         heroH = heroHeight(vm, page).value - HomeDims.RowTop.value,
         lifted = vm.showsAppsRow(page),
+        onShown = { page.shownHero = it },
     )
-    // Warm only the next page (baked art + logo) once the current crossfade is done, so paging
-    // never waits and the bake never competes with a running fade.
+    // Warm both neighbours (baked art + logo) once the current crossfade is done, so paging
+    // either way never waits and the bake never competes with a running fade. The art is also
+    // what the title waits for, so a warm neighbour means words and picture change together.
     val context = LocalContext.current
     val lifted = vm.showsAppsRow(page)
     LaunchedEffect(page, page.heroPage, page.hero, lifted) {
         val hero = page.hero
         if (hero.size < 2) return@LaunchedEffect
         val next = hero[(page.heroPage + 1) % hero.size]
+        val prev = hero[(page.heroPage - 1 + hero.size) % hero.size]
         ShelfImages.prefetchLogo(context, next)
         delay(Motion.HERO_FADE_MS.toLong() + PREFETCH_SETTLE_MS)
-        next.title.heroUrl?.let { HeroArt.get(context, it, lifted) }
+        for (n in listOf(next, prev).distinct()) {
+            val url = n.title.heroUrl ?: continue
+            runCatching { HeroArt.get(context, url, lifted) }
+                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+        }
+        if (prev !== next) ShelfImages.prefetchLogo(context, prev)
     }
 }
 

@@ -9,6 +9,9 @@ tvhome 1.2: Apple TV-style Android TV home screen.
 Signed release build, Android 8.0+. If an older tvhome with a different signature is installed, uninstall it first.
 
 Next:
+- Hero posters, rebuilt: the title, logo and Play button now change together with their picture, never over another film's art while it downloads. Art is shown at your TV's full 1080p (it was stretched up from 1280 and looked soft), a fast preview appears first and sharpens a moment later, and every backdrop is cropped the same way whatever its source size.
+- Offline: the last lineup is kept on the box at 1080p and shows instantly with no internet; a cleanup race that could delete one tab's saved posters is fixed, and when the Wi-Fi comes back the hero refreshes on its own.
+- Title logos are trimmed so they sit flush with the text, and dark logos turn white so they're readable on the hero.
 - New "Depth" screen saver: a huge Liquid Glass clock tucked behind a real mountain range, Pixel depth-wallpaper style. The sky, sun, moon and stars follow the live weather and time; the mountain is relit for night, sunrise, sunset and overcast; mist, rain and snow fall in front. Pick it in Settings > Screen Saver > Type.
 - Depth: the mountain is much brighter at night, and the sun and moon stay to the sides so they never sit inside the clock digits.
 - Coming back from an app keeps the same hero and rows; a fresh lineup now loads only while the TV is asleep.

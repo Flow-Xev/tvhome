@@ -164,6 +164,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun offerHero(tab: Tab, p: TabPage, fresh: List<HeroItem>) {
         val app = getApplication<Application>()
+        heroOnline += tab
         if (p.hero.isEmpty()) {
             p.hero = fresh
             p.heroPage = p.heroPage.coerceIn(0, fresh.lastIndex)
@@ -287,6 +288,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        runCatching { getApplication<Application>().getSystemService(android.net.ConnectivityManager::class.java)?.unregisterNetworkCallback(network) }
         runCatching { getApplication<Application>().unregisterReceiver(screenOff) }
         super.onCleared()
     }
@@ -357,6 +359,58 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private val heroRetries = HashMap<Tab, Job>()
+    /** Tabs whose hero came from the network this run (the rest are showing the saved stack). */
+    private val heroOnline = HashSet<Tab>()
+
+    /**
+     * The network came back (Wi-Fi reconnect, router reboot, box booted before the router).
+     * Empty pages load, a missing hero loads, and a hero still showing the offline stack gets
+     * today's lineup, swapped in gradually, without waiting for the next screen-off.
+     */
+    private fun onNetworkBack() {
+        if (allApps.isEmpty()) return
+        for (t in listOf(Tab.Home, Tab.Movies, Tab.Shows)) {
+            val p = pages.getValue(t)
+            when {
+                isEmpty(p) -> ensureContent(t)
+                p.hero.isEmpty() -> ensureHero(t)
+                t !in heroOnline && loads[t]?.isActive != true && heroRetries[t]?.isActive != true -> {
+                    heroRetries[t] = viewModelScope.launch {
+                        val reg = region
+                        val hero = content.hero(t, reg, allApps.mapTo(HashSet()) { it.packageName })
+                        if (reg == region && hero.isNotEmpty()) offerHero(t, p, hero)
+                    }
+                }
+            }
+        }
+    }
+
+    /** Only a real comeback counts: the callback also fires once at registration when online. */
+    @Volatile private var offline = false
+
+    private val network = object : android.net.ConnectivityManager.NetworkCallback() {
+        override fun onLost(n: android.net.Network) {
+            offline = true
+        }
+
+        override fun onAvailable(n: android.net.Network) {
+            if (!offline) return
+            offline = false
+            viewModelScope.launch(Dispatchers.Main) {
+                // Let DNS and the route settle; the first request on a fresh link often fails.
+                delay(NETWORK_SETTLE_MS)
+                onNetworkBack()
+            }
+        }
+    }
+
+    init {
+        runCatching {
+            val cm = getApplication<Application>().getSystemService(android.net.ConnectivityManager::class.java)
+            offline = cm?.activeNetwork == null
+            cm?.registerDefaultNetworkCallback(network)
+        }
+    }
 
     /**
      * Retries only the hero of a content tab whose hero is missing while its rows are on screen,
@@ -740,7 +794,8 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun selectHero(p: TabPage) {
-        val item = p.heroItem ?: return
+        // What the viewer sees is what plays: the shown art's item, even mid-crossfade.
+        val item = p.shownHero ?: p.heroItem ?: return
         if (p.heroButton == ShelfNav.MORE_INFO) launch(KEY_MORE_INFO, productPage(item.title)) else play(item)
     }
 
@@ -772,7 +827,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
                 Bar.WEATHER -> weather?.let { "Weather, ${it.city.name}, ${it.temp} degrees, ${com.hamad.tvhome.weather.WeatherCodes.label(it.code, it.isDay)}" }.orEmpty()
                 else -> Bar.tabAt(barSlot)?.label.orEmpty()
             }
-            Zone.HERO -> p.heroItem?.let {
+            Zone.HERO -> (p.shownHero ?: p.heroItem)?.let {
                 "${it.title.name}, ${if (p.heroButton == ShelfNav.MORE_INFO) "More info" else "Play"}"
             }.orEmpty()
             else -> if (tab == Tab.Apps) apps.getOrNull(p.gridFocus)?.label.orEmpty() else {
@@ -929,6 +984,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         /** Hero-only retry schedule: right away, then backing off to every two minutes. */
         /** One saved hero item is replaced by a fresh one this often while the hero is in view. */
         private const val HERO_SWAP_MS = 9_000L
+        private const val NETWORK_SETTLE_MS = 1_500L
         private val HERO_RETRY_MS = listOf(0L, 5_000L, 15_000L, 30_000L, 60_000L) + List(30) { 120_000L }
 
         fun barKey(slot: Int) = "bar:$slot"

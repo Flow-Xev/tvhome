@@ -10,6 +10,7 @@ import coil3.memory.MemoryCache
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.allowHardware
+import coil3.request.transformations
 import coil3.size.Precision
 import coil3.size.Scale
 import kotlinx.coroutines.CoroutineDispatcher
@@ -29,12 +30,14 @@ import java.util.concurrent.atomic.AtomicBoolean
  * decoded pixels out of the 2 GB box's Java heap, and the memory cache is held to ~40 MB.
  */
 object ShelfImages {
-    private const val BACKDROP_W = 1280
-    private const val BACKDROP_H = 720
+    // The real panel size: art decoded at 1280 and stretched to a 1080p TV looks soft.
+    private const val BACKDROP_W = HeroGeometry.MAX_W
+    private const val BACKDROP_H = HeroGeometry.MAX_H
     private const val LOGO_W = 600
     private const val LOGO_H = 240
     private const val MEMORY_BYTES = 40L * 1024 * 1024
-    private const val DISK_BYTES = 96L * 1024 * 1024
+    // Hero sources are 1-2 MB (up to 4K); room for a few lineups plus every row's cards.
+    private const val DISK_BYTES = 192L * 1024 * 1024
     private const val DECODE_THREADS = 2
     private const val CACHE_INDEX_PREFS = "home_image_cache_index"
     private const val CACHE_ENTRY_PREFIX = "entry:"
@@ -81,8 +84,9 @@ object ShelfImages {
     }
 
     /**
-     * Hero source pixels: a cached software bitmap the hero bakes its scrims into (then uploads as
-     * a hardware bitmap). The baked result is also held in a small in-memory cache.
+     * Hero source pixels: a software bitmap the hero bakes its scrims into (then uploads as a
+     * hardware bitmap). Only the baked result is kept in memory ([com.hamad.tvhome.ui.HeroArt]),
+     * so the 8 MB source never sits in Coil's memory cache next to it.
      */
     fun backdrop(context: Context, url: String): ImageRequest =
         ImageRequest.Builder(context)
@@ -91,9 +95,20 @@ object ShelfImages {
             .size(BACKDROP_W, BACKDROP_H)
             .precision(Precision.INEXACT)
             .allowHardware(false)
-            .memoryCachePolicy(CachePolicy.ENABLED)
+            .memoryCachePolicy(CachePolicy.DISABLED)
             .diskCachePolicy(CachePolicy.ENABLED)
             .build()
+
+    /** Whether [url]'s bytes are already on disk, so loading it costs no network round trip. */
+    fun isOnDisk(context: Context, url: String): Boolean {
+        if (!url.startsWith("http")) return true
+        val cache = SingletonImageLoader.get(context).diskCache ?: return false
+        return runCatching {
+            val snapshot = cache.openSnapshot(url) ?: return@runCatching false
+            snapshot.close()
+            true
+        }.getOrDefault(false)
+    }
 
     /** A card decoded to exactly [widthPx]×[heightPx], cropped to fill. */
     fun card(context: Context, url: String, widthPx: Int, heightPx: Int): ImageRequest =
@@ -108,13 +123,18 @@ object ShelfImages {
             .diskCachePolicy(CachePolicy.ENABLED)
             .build()
 
+    /**
+     * A title logo with its transparent margins trimmed (fanart logos sit on an 800×310 canvas, so
+     * untrimmed they float away from the leading edge) and dark logos lifted to white.
+     */
     fun logo(context: Context, url: String): ImageRequest =
         ImageRequest.Builder(context)
             .data(url)
             .trackDiskCacheAccess(context)
             .size(LOGO_W, LOGO_H)
             .precision(Precision.INEXACT)
-            .allowHardware(true)
+            .transformations(LogoTransformation)
+            .allowHardware(false)
             .memoryCachePolicy(CachePolicy.ENABLED)
             .diskCachePolicy(CachePolicy.ENABLED)
             .build()

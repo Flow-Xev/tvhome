@@ -46,6 +46,11 @@ class TabPage(val tab: Tab) {
 
     var row by mutableIntStateOf(Zone.BAR)
     var heroPage by mutableIntStateOf(0)
+    /**
+     * The item whose artwork is actually on screen (set by the backdrop as its crossfade starts).
+     * The title block and Play read this, not [heroItem], so words never run ahead of the picture.
+     */
+    var shownHero by mutableStateOf<HeroItem?>(null)
     var heroButton by mutableIntStateOf(ShelfNav.PLAY)
     /** Apps tab only: focused index in the app grid. */
     var gridFocus by mutableIntStateOf(0)
