@@ -16,7 +16,12 @@ import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 
-/** D-pad driven pointer: OK taps (hold = long press), channel/rewind keys scroll, Back exits. */
+/**
+ * D-pad driven pointer that behaves like a finger. OK puts a real touch down where the arrow is
+ * and lifts it when OK is released, so a tap, a long press, and holding a game button all work
+ * the way they do on a phone. Arrows held while OK is down drag the finger (sliders, joysticks,
+ * swipes). Channel / rewind keys scroll; Back exits.
+ */
 class MouseCursor(private val service: AccessibilityService) {
     private val wm = service.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private var view: View? = null
@@ -67,7 +72,7 @@ class MouseCursor(private val service: AccessibilityService) {
                 y >= h - 1f && KeyEvent.KEYCODE_DPAD_DOWN in held -> -200 * d
                 else -> 0f
             }
-            if (edge != 0f && now - lastScrollNs > 400_000_000L) {
+            if (edge != 0f && !touching && now - lastScrollNs > 400_000_000L) {
                 lastScrollNs = now
                 gesture(x, h / 2f, 200L, edge)
             }
@@ -90,6 +95,7 @@ class MouseCursor(private val service: AccessibilityService) {
     }
 
     fun hide() {
+        if (touching) touchUp()
         held.clear()
         Choreographer.getInstance().removeFrameCallback(frame)
         view?.let { runCatching { wm.removeView(it) } }
@@ -102,21 +108,22 @@ class MouseCursor(private val service: AccessibilityService) {
         val d = service.resources.displayMetrics.density
         when (e.keyCode) {
             in ARROWS -> if (!down) held.remove(e.keyCode) else if (e.repeatCount == 0) startMoving(e.keyCode)
-            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER ->
-                if (!down) {
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_BUTTON_A ->
+                if (down && e.repeatCount == 0) {
                     view?.run {
                         pivotX = 0f; pivotY = 0f
-                        animate().scaleX(0.7f).scaleY(0.7f).setDuration(80)
-                            .withEndAction { animate().scaleX(1f).scaleY(1f).setDuration(80) }
+                        animate().scaleX(0.72f).scaleY(0.72f).setDuration(70)
                     }
-                    if (e.eventTime - e.downTime >= 600) gesture(x, y, 800L)
-                    else if (!clickNodeAt(x.toInt(), y.toInt())) gesture(x, y, 60L)
+                    touchDown()
+                } else if (!down) {
+                    view?.animate()?.scaleX(1f)?.scaleY(1f)?.setDuration(90)
+                    touchUp()
                 }
             KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_PAGE_UP, KeyEvent.KEYCODE_MEDIA_REWIND ->
-                if (down) gesture(x, y, 200L, 200 * d)
+                if (down && !touching) gesture(x, y, 200L, 200 * d)
             KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_PAGE_DOWN, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD ->
-                if (down) gesture(x, y, 200L, -200 * d)
-            KeyEvent.KEYCODE_BACK -> if (!down) hide()
+                if (down && !touching) gesture(x, y, 200L, -200 * d)
+            KeyEvent.KEYCODE_BACK -> if (!down) { if (touching) touchUp(); hide() }
             else -> return false
         }
         return true
@@ -129,6 +136,91 @@ class MouseCursor(private val service: AccessibilityService) {
         lp.x = x.toInt() - lp.width / 24
         lp.y = y.toInt() - lp.height / 24
         view?.let { wm.updateViewLayout(it, lp) }
+        if (touching) flushDrag()
+    }
+
+
+    // ── A real finger ─────────────────────────────────────────────────────────────────────────
+    //
+    // One continued gesture per press: the first stroke puts the pointer down and keeps it down
+    // (willContinue), each cursor move while OK is held extends it, and releasing OK ends it. Only
+    // one piece is in flight at a time; a move or release that arrives meanwhile waits for it.
+
+    /** OK is down: the finger is on the glass. */
+    private var touching = false
+    private var stroke: GestureDescription.StrokeDescription? = null
+    private var inFlight = false
+    private var liftPending = false
+    private var touchFailed = false
+    private var downX = 0f
+    private var downY = 0f
+    private var endX = 0f
+    private var endY = 0f
+
+    private fun touchDown() {
+        if (touching) return
+        touching = true
+        liftPending = false
+        touchFailed = false
+        downX = x; downY = y
+        // A 1 px line: some TV firmwares ignore a zero-length path.
+        val path = Path().apply { moveTo(x, y); lineTo(x + 1f, y) }
+        endX = x + 1f; endY = y
+        send(GestureDescription.StrokeDescription(path, 0, PIECE_MS, true))
+    }
+
+    private fun touchUp() {
+        if (!touching) return
+        if (inFlight) { liftPending = true; return }
+        lift()
+    }
+
+    private fun lift() {
+        touching = false
+        liftPending = false
+        val last = stroke
+        stroke = null
+        if (touchFailed || last == null) {
+            // This firmware refused the injected touch: fall back to clicking what is under the arrow.
+            if (!clickNodeAt(downX.toInt(), downY.toInt())) gesture(downX, downY, 60L)
+            return
+        }
+        val path = Path().apply { moveTo(endX, endY); lineTo(endX + 0.5f, endY) }
+        runCatching { send(last.continueStroke(path, 0, PIECE_MS, false), ending = true) }
+    }
+
+    /** Moves the finger to the arrow, when nothing is in flight. */
+    private fun flushDrag() {
+        val last = stroke ?: return
+        if (inFlight || touchFailed) return
+        if (kotlin.math.abs(x - endX) < 1f && kotlin.math.abs(y - endY) < 1f) return
+        val path = Path().apply { moveTo(endX, endY); lineTo(x, y) }
+        endX = x; endY = y
+        runCatching { send(last.continueStroke(path, 0, PIECE_MS, true)) }
+    }
+
+    private fun send(next: GestureDescription.StrokeDescription, ending: Boolean = false) {
+        if (!ending) stroke = next
+        inFlight = true
+        val ok = service.dispatchGesture(
+            GestureDescription.Builder().addStroke(next).build(),
+            object : AccessibilityService.GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) = settle(false, ending)
+                override fun onCancelled(gestureDescription: GestureDescription?) = settle(true, ending)
+            },
+            null,
+        )
+        if (!ok) settle(true, ending)
+    }
+
+    private fun settle(cancelled: Boolean, ending: Boolean) {
+        inFlight = false
+        if (ending) return
+        if (cancelled) touchFailed = true
+        when {
+            liftPending -> lift()
+            touching -> flushDrag()
+        }
     }
 
     /** Clicks the topmost clickable view under the cursor: far more dependable than a touch. */
@@ -162,6 +254,8 @@ class MouseCursor(private val service: AccessibilityService) {
     }
 
     private companion object {
+        /** Length of each piece of a press, short so a drag follows the arrow closely. */
+        const val PIECE_MS = 16L
         val ARROWS = setOf(
             KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
             KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,

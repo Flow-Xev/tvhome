@@ -114,6 +114,7 @@ class SystemUiService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        com.hamad.tvhome.lock.LockShield.attach(this)
         autoSearch = AutoSearch(this)
         androidx.core.content.ContextCompat.registerReceiver(
             this, searchReceiver, android.content.IntentFilter("com.hamad.tvhome.AUTO_SEARCH"),
@@ -139,6 +140,7 @@ class SystemUiService : AccessibilityService() {
         clipboard.reset()
         dismissOverlayNow()
         mouse.hide()
+        com.hamad.tvhome.lock.LockShield.detach()
         holdTask?.let(main::removeCallbacks)
         runCatching { unregisterReceiver(packageReceiver) }
         scope.cancel()
@@ -156,6 +158,7 @@ class SystemUiService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event?.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) return onWindowsChanged()
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString() ?: return
         // The stock Google TV home came to the front (a Home press that skipped the key filter,
@@ -179,28 +182,63 @@ class SystemUiService : AccessibilityService() {
     // ---- App Lock ----------------------------------------------------------------------------
 
     private val appLock by lazy { com.hamad.tvhome.lock.AppLockStore(this) }
-    private var lastGuard = ""
-    private var lastGuardAt = 0L
+    private var lastWindowsCheck = 0L
 
     /**
-     * Any way a locked app reaches the front (Recents, another launcher, a voice assistant, a
-     * deep link) shows the passcode screen over it. Leaving the app locks it again.
+     * Any way a locked app reaches the front (Settings → App info → Open, Recents, another
+     * launcher, a voice assistant, a deep link, a notification, adb) is covered at once by a black
+     * shield and then the passcode screen. Leaving the app locks it again.
      */
     private fun guardLockedApp(pkg: String, cls: String) {
         if (pkg in TRANSIENT_PACKAGES || cls.contains("Keyboard", ignoreCase = true) || pkg.contains("inputmethod")) return
         if (pkg == packageName) {
             // Back on Home: everything opened with the passcode locks again
-            if (cls.endsWith("MainActivity")) appLock.relockAllExcept(null)
+            if (cls.endsWith("MainActivity")) {
+                appLock.relockAllExcept(null)
+                com.hamad.tvhome.lock.LockShield.hide()
+            }
             return
         }
         appLock.relockAllExcept(pkg)
         if (!appLock.needsPasscode(pkg)) return
-        val now = SystemClock.uptimeMillis()
-        if (pkg == lastGuard && now - lastGuardAt < 1500) return
-        lastGuard = pkg
-        lastGuardAt = now
+        if (com.hamad.tvhome.lock.LockGuard.showingFor == pkg || com.hamad.tvhome.lock.LockGuard.isPending(pkg)) return
+        com.hamad.tvhome.lock.LockGuard.markPending(pkg)
+        com.hamad.tvhome.lock.LockShield.show()
+        pauseMedia()
         runCatching { startActivity(com.hamad.tvhome.lock.AppLockActivity.guard(this, pkg)) }
-            .onFailure { Log.w(TAG, "App Lock screen failed for $pkg", it) }
+            .onFailure {
+                // The passcode screen could not open: never leave the app usable, send the TV Home.
+                Log.w(TAG, "App Lock screen failed for $pkg", it)
+                com.hamad.tvhome.lock.LockShield.hide()
+                goHome()
+            }
+    }
+
+    /**
+     * Window changes catch what a window-state event can miss: an app that returns to the front
+     * without a new activity (Back from a dialog, a closed picture-in-picture, a finished lock screen).
+     */
+    private fun onWindowsChanged() {
+        val now = SystemClock.uptimeMillis()
+        if (now - lastWindowsCheck < 250) return
+        lastWindowsCheck = now
+        if (!appLock.active) return
+        val front = runCatching {
+            windows.firstOrNull { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION && it.isActive }
+                ?.root?.packageName?.toString()
+        }.getOrNull() ?: return
+        if (front == packageName || front in TRANSIENT_PACKAGES) return
+        guardLockedApp(front, "")
+    }
+
+    /** Stops a locked app's sound while its passcode screen is up. */
+    private fun pauseMedia() {
+        val am = getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager ?: return
+        val t = SystemClock.uptimeMillis()
+        runCatching {
+            am.dispatchMediaKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE, 0))
+            am.dispatchMediaKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE, 0))
+        }
     }
 
     // ---- Key routing -------------------------------------------------------------------------
@@ -208,6 +246,8 @@ class SystemUiService : AccessibilityService() {
     override fun onKeyEvent(event: KeyEvent): Boolean {
         val code = event.keyCode
         if (code == KeyEvent.KEYCODE_HOME) return onHomeKey(event)
+        // While a locked app is covered and its passcode screen is opening, no key reaches the app.
+        if (com.hamad.tvhome.lock.LockShield.visible) return true
         val first = event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0
         val capture = RemoteButtons.capture
         if (capture != null && first && code !in RemoteButtons.RESERVED && code != KeyEvent.KEYCODE_ESCAPE) {
@@ -346,6 +386,7 @@ class SystemUiService : AccessibilityService() {
      * fails do we ask the system.
      */
     private fun goHome() {
+        com.hamad.tvhome.lock.LockShield.hide()
         passHomeUntil = SystemClock.uptimeMillis() + PASS_HOME_MS
         if (!openOwnHome()) performGlobalAction(GLOBAL_ACTION_HOME)
     }

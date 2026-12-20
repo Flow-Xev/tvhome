@@ -85,6 +85,7 @@
         <!-- App Lock passcode screen (number keys + on-screen keypad). -->
         <activity
             android:name=".lock.AppLockActivity"
+            android:process=":system"
             android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|smallestScreenSize|uiMode|density|fontScale"
             android:excludeFromRecents="true"
             android:exported="false"

@@ -27,7 +27,27 @@ class AppLockStore(context: Context) {
         val lockoutUntil: Long = 0L,
     )
 
-    @Synchronized private fun read(): State = runCatching {
+    /**
+     * The guard reads this on every window change, so the parsed state is kept per process for a
+     * moment. Nearly every write happens in the `:system` process (the guard and the passcode
+     * screen live there) and refreshes the cache at once; a write from Home shows up within [CACHE_MS].
+     */
+    private fun read(): State {
+        val now = android.os.SystemClock.uptimeMillis()
+        synchronized(Cache) {
+            Cache.state?.let { if (now - Cache.at < CACHE_MS) return it }
+        }
+        val s = load()
+        synchronized(Cache) { Cache.state = s; Cache.at = now }
+        return s
+    }
+
+    private object Cache {
+        var state: State? = null
+        var at = 0L
+    }
+
+    @Synchronized private fun load(): State = runCatching {
         if (!file.exists()) return State()
         val o = JSONObject(file.readText())
         State(
@@ -51,6 +71,7 @@ class AppLockStore(context: Context) {
         val tmp = File(file.parentFile, "applock.tmp")
         tmp.writeText(o.toString())
         tmp.renameTo(file)
+        synchronized(Cache) { Cache.state = s; Cache.at = android.os.SystemClock.uptimeMillis() }
     }
 
     private fun JSONArray?.toSet(): Set<String> =
@@ -58,6 +79,17 @@ class AppLockStore(context: Context) {
 
     val hasPasscode: Boolean get() = read().hash.isNotEmpty()
     val lockedApps: Set<String> get() = read().locked
+
+    /** True when App Lock is on and at least one app is locked: the guard does nothing otherwise. */
+    val active: Boolean get() = read().let { it.hash.isNotEmpty() && it.locked.isNotEmpty() }
+
+    /** The system Settings apps are locked too, so nobody can open a locked app or switch App Lock off from there. */
+    fun settingsProtected(installed: List<String>): Boolean = installed.isNotEmpty() && read().locked.containsAll(installed)
+
+    fun setSettingsProtected(installed: List<String>, on: Boolean) {
+        val s = read()
+        write(s.copy(locked = if (on) s.locked + installed else s.locked - installed.toSet(), unlocked = s.unlocked - installed.toSet()))
+    }
 
     fun isLocked(pkg: String?): Boolean {
         if (pkg == null) return false
@@ -117,6 +149,10 @@ class AppLockStore(context: Context) {
         if (next != s.unlocked) write(s.copy(unlocked = next))
     }
 
+    private companion object {
+        const val CACHE_MS = 1_000L
+    }
+
     private fun hash(salt: String, pin: String): String =
         MessageDigest.getInstance("SHA-256").digest("$salt:$pin".toByteArray())
             .joinToString("") { "%02x".format(it) }
@@ -124,6 +160,20 @@ class AppLockStore(context: Context) {
 
 /** Entry points used by Home, Search, Settings and the App Switcher. */
 object AppLock {
+    /**
+     * Settings apps a person could use to open a locked app (App info → Open), force-stop Home, or
+     * switch off the accessibility service that guards locked apps.
+     */
+    val SETTINGS_PACKAGES = listOf(
+        "com.android.tv.settings",
+        "com.android.settings",
+        "com.google.android.tv.settings",
+    )
+
+    fun installedSettings(context: Context): List<String> = SETTINGS_PACKAGES.filter {
+        runCatching { context.packageManager.getApplicationInfo(it, 0) }.isSuccess
+    }
+
     fun packageOf(intent: Intent): String? = intent.component?.packageName ?: intent.`package`
 
     /**
