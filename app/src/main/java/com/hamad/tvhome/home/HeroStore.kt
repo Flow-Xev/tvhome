@@ -41,17 +41,26 @@ object HeroStore {
     private fun imageFile(ctx: Context, url: String) = File(images(ctx), sha1(url) + ".img")
 
     /** The saved stack for [tab], its art pointing at the local copies. Items whose art is gone are dropped. */
-    suspend fun load(ctx: Context, tab: Tab): List<HeroItem> = withContext(Dispatchers.IO) {
+    suspend fun load(ctx: Context, tab: Tab): List<HeroItem> = withContext(Dispatchers.IO) { loadNow(ctx, tab) }
+
+    /**
+     * [load] without a thread hop, for the first frame: a few KB of JSON and some file-size
+     * checks, so Home can open on the saved lineup instead of a placeholder or the wallpaper.
+     */
+    fun loadNow(ctx: Context, tab: Tab): List<HeroItem> =
+        readStack(ctx, tab).mapNotNull { item ->
+            val hero = item.title.heroUrl?.let { imageFile(ctx, it) }?.takeIf { it.length() > 0 } ?: return@mapNotNull null
+            val logo = item.logoUrl?.let { url -> imageFile(ctx, url).takeIf { it.length() > 0 }?.let(::local) ?: url }
+            item.copy(title = item.title.copy(heroUrl = local(hero)), logoUrl = logo)
+        }
+
+    /** The stack as saved (network URLs), or empty. */
+    private fun readStack(ctx: Context, tab: Tab): List<HeroItem> {
         val f = stackFile(ctx, tab)
-        if (!f.exists()) return@withContext emptyList()
-        runCatching {
+        if (!f.exists()) return emptyList()
+        return runCatching {
             val arr = JSONArray(f.readText())
-            (0 until arr.length()).mapNotNull { i ->
-                val item = decode(arr.getJSONObject(i)) ?: return@mapNotNull null
-                val hero = item.title.heroUrl?.let { imageFile(ctx, it) }?.takeIf { it.length() > 0 } ?: return@mapNotNull null
-                val logo = item.logoUrl?.let { url -> imageFile(ctx, url).takeIf { it.length() > 0 }?.let(::local) ?: url }
-                item.copy(title = item.title.copy(heroUrl = local(hero)), logoUrl = logo)
-            }
+            (0 until arr.length()).mapNotNull { i -> decode(arr.getJSONObject(i)) }
         }.onFailure { Log.w(TAG, "Saved hero unreadable", it) }.getOrDefault(emptyList())
     }
 
@@ -81,8 +90,14 @@ object HeroStore {
 
     private fun saveLocked(ctx: Context, tab: Tab, items: List<HeroItem>) {
         runCatching {
+            // A flaky connection may keep only a few fresh items: top the stack up with the
+            // previous one (art still on disk) so the offline lineup stays a full carousel.
+            val ids = items.mapTo(HashSet()) { it.title.id }
+            val topUp = readStack(ctx, tab).filter { old ->
+                old.title.id !in ids && old.title.heroUrl?.let { imageFile(ctx, it).length() > 0 } == true
+            }
             val arr = JSONArray()
-            items.take(MAX_ITEMS).forEach { arr.put(encode(it)) }
+            (items + topUp).take(MAX_ITEMS).forEach { arr.put(encode(it)) }
             val f = stackFile(ctx, tab)
             val tmp = File(f.parentFile, f.name + ".tmp")
             tmp.writeText(arr.toString())
@@ -180,35 +195,43 @@ object HeroStore {
 
     private fun local(f: File): String = Uri.fromFile(f).toString()
 
-    private fun encode(h: HeroItem): JSONObject = JSONObject()
-        .put("id", h.title.id)
-        .put("tmdbId", h.title.tmdbId)
-        .put("mediaType", h.title.mediaType)
-        .put("name", h.title.name)
-        .put("meta", h.title.meta)
-        .put("overview", h.title.overview)
-        .put("heroUrl", h.title.heroUrl ?: JSONObject.NULL)
-        .put("cardUrl", h.title.cardUrl ?: JSONObject.NULL)
-        .put("posterUrl", h.title.posterUrl ?: JSONObject.NULL)
+    internal fun encodeTitle(t: Title, into: JSONObject = JSONObject()): JSONObject = into
+        .put("id", t.id)
+        .put("tmdbId", t.tmdbId)
+        .put("mediaType", t.mediaType)
+        .put("name", t.name)
+        .put("meta", t.meta)
+        .put("overview", t.overview)
+        .put("heroUrl", t.heroUrl ?: JSONObject.NULL)
+        .put("cardUrl", t.cardUrl ?: JSONObject.NULL)
+        .put("posterUrl", t.posterUrl ?: JSONObject.NULL)
+
+    internal fun decodeTitle(o: JSONObject): Title? {
+        val id = o.optString("id").takeIf { it.isNotEmpty() } ?: return null
+        fun str(k: String): String? = if (o.isNull(k)) null else o.optString(k).takeIf { it.isNotEmpty() }
+        return Title(
+            id = id,
+            tmdbId = o.optLong("tmdbId"),
+            mediaType = o.optString("mediaType"),
+            name = o.optString("name"),
+            meta = o.optString("meta"),
+            overview = o.optString("overview"),
+            heroUrl = str("heroUrl"),
+            cardUrl = str("cardUrl"),
+            posterUrl = str("posterUrl"),
+        )
+    }
+
+    private fun encode(h: HeroItem): JSONObject = encodeTitle(h.title)
         .put("attribution", h.attribution)
         .put("logoUrl", h.logoUrl ?: JSONObject.NULL)
         .put("providerPackage", h.providerPackage ?: JSONObject.NULL)
 
     private fun decode(o: JSONObject): HeroItem? {
-        val id = o.optString("id").takeIf { it.isNotEmpty() } ?: return null
+        val title = decodeTitle(o) ?: return null
         fun str(k: String): String? = if (o.isNull(k)) null else o.optString(k).takeIf { it.isNotEmpty() }
         return HeroItem(
-            title = Title(
-                id = id,
-                tmdbId = o.optLong("tmdbId"),
-                mediaType = o.optString("mediaType"),
-                name = o.optString("name"),
-                meta = o.optString("meta"),
-                overview = o.optString("overview"),
-                heroUrl = str("heroUrl"),
-                cardUrl = str("cardUrl"),
-                posterUrl = str("posterUrl"),
-            ),
+            title = title,
             attribution = o.optString("attribution"),
             logoUrl = str("logoUrl"),
             providerPackage = str("providerPackage"),

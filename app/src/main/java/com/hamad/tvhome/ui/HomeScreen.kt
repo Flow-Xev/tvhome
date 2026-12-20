@@ -208,6 +208,7 @@ private fun HeroBackdrop(vm: HomeViewModel, page: TabPage, scroll: Animatable<Fl
         item = item,
         owner = page,
         plain = page.tab == Tab.Apps,
+        waiting = page.heroLoading,
         scroll = { if (page.tab == Tab.Apps) 0f else scroll.value },
         heroH = heroHeight(vm, page).value - HomeDims.RowTop.value,
         lifted = vm.showsAppsRow(page),

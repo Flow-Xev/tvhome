@@ -95,7 +95,7 @@ private class BackdropState {
  * art already baked in memory → the kept offline copy → a quick 1280 preview that sharpens to the
  * full picture → the designed wallpaper (with the real title over it) when no art can be had.
  *
- * [owner] is the page this hero belongs to; [scroll] is the page scroll in dp; [heroH] is the
+ * [owner] is the page this hero belongs to; [waiting] is true while its first lineup is loading; [scroll] is the page scroll in dp; [heroH] is the
  * scroll at which the hero is fully dimmed. [plain] draws the Apps tab's clean dark field instead.
  */
 @Composable
@@ -103,6 +103,7 @@ fun Backdrop(
     item: HeroItem?,
     owner: Any?,
     plain: Boolean,
+    waiting: Boolean,
     scroll: () -> Float,
     heroH: Float,
     lifted: Boolean,
@@ -111,10 +112,16 @@ fun Backdrop(
 ) {
     val context = LocalContext.current
     val state = remember { BackdropState() }
-    LaunchedEffect(owner, item, lifted, plain) {
+    LaunchedEffect(owner, item, lifted, plain, waiting) {
         if (plain) return@LaunchedEffect state.show(null)
+        // Still fetching the very first lineup (nothing saved yet): stay dark rather than flash
+        // the wallpaper for a moment before the real art.
+        if (item == null && waiting) {
+            onShown(null)
+            return@LaunchedEffect
+        }
         val url = item?.title?.heroUrl
-        // No title yet (first start offline) or a title without art: the designed wallpaper.
+        // Never loaded anything (first start offline) or a title without art: the designed wallpaper.
         if (url == null) {
             onShown(item)
             return@LaunchedEffect state.show(HeroArt.fallback(context, lifted))

@@ -16,6 +16,7 @@ import com.hamad.tvhome.home.ContentRepository
 import com.hamad.tvhome.home.HeroItem
 import com.hamad.tvhome.home.HeroStore
 import com.hamad.tvhome.home.Providers
+import com.hamad.tvhome.home.RowStore
 import com.hamad.tvhome.home.ShelfCursor
 import com.hamad.tvhome.home.ShelfNav
 import com.hamad.tvhome.home.Tab
@@ -37,6 +38,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 
 enum class SheetAction(val label: String, val destructive: Boolean = false) {
     Move("Move"),
@@ -136,18 +138,32 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
 
     // ── Saved hero, gradual refresh ─────────────────────────────────────────────────────────
 
-    /** The last stack that loaded, shown at once (offline, slow network, cold start). */
+    /**
+     * The last stack and rows that loaded, put on the pages before the first frame (offline, slow
+     * network, cold start): Home opens on real titles with their names, logos and details instead
+     * of placeholders or the wallpaper, and fresh content replaces them as it arrives.
+     */
     private fun restoreSavedHero() {
-        viewModelScope.launch {
-            for (t in listOf(Tab.Home, Tab.Movies, Tab.Shows)) {
-                val saved = HeroStore.load(getApplication(), t)
-                val p = pages.getValue(t)
-                if (saved.isEmpty() || p.hero.isNotEmpty()) continue
+        val app = getApplication<Application>()
+        for (t in listOf(Tab.Home, Tab.Movies, Tab.Shows)) {
+            val p = pages.getValue(t)
+            val saved = runCatching { HeroStore.loadNow(app, t) }.getOrDefault(emptyList())
+            if (saved.isNotEmpty() && p.hero.isEmpty()) {
                 p.hero = saved
                 p.heroPage = 0
                 p.heroLoading = false
-                settleFocus(p)
             }
+            val rows = runCatching { RowStore.loadNow(app, t) }.getOrDefault(emptyList())
+            if (rows.isNotEmpty() && p.rows.isEmpty()) {
+                p.rows = rows
+                p.rowsCached = true
+                p.rowsLoading = false
+            }
+        }
+        // Focus settling reads state declared further down this class: run it once construction is done.
+        viewModelScope.launch {
+            yield()
+            listOf(Tab.Home, Tab.Movies, Tab.Shows).forEach { settleFocus(pages.getValue(it)) }
         }
         viewModelScope.launch {
             while (true) {
@@ -322,8 +338,8 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         pages.values.forEach(::settleFocus)
     }
 
-    /** Rows are never saved, so a page showing only a saved hero still loads (and refreshes that hero). */
-    private fun isEmpty(p: TabPage) = p.tab != Tab.Apps && p.rows.isEmpty()
+    /** A page with no rows, or only the saved ones from an earlier run, still needs loading. */
+    private fun isEmpty(p: TabPage) = p.tab != Tab.Apps && (p.rows.isEmpty() || p.rowsCached)
 
     /** Loads every content tab up front so switching tabs never waits on the network. */
     fun prefetchTabs() {
@@ -339,7 +355,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         val installed = allApps.mapTo(HashSet()) { it.packageName }
         if (isEmpty(p)) {
             if (p.hero.isEmpty()) p.heroLoading = true
-            p.rowsLoading = true
+            if (p.rows.isEmpty()) p.rowsLoading = true
         }
         loads[tab] = viewModelScope.launch {
             val hero = content.hero(tab, reg, installed)
@@ -351,7 +367,12 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
             settleFocus(p)
             val rows = content.rows(tab, reg, installed)
             if (reg != region) return@launch
-            p.rows = rows
+            // Offline the network gives nothing: the saved rows stay rather than an empty page.
+            if (rows.isNotEmpty()) {
+                p.rows = rows
+                p.rowsCached = false
+                viewModelScope.launch { RowStore.save(getApplication(), tab, rows) }
+            }
             p.rowsLoading = false
             settleFocus(p)
             if (p.hero.isEmpty()) ensureHero(tab)

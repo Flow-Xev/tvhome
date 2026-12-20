@@ -43,6 +43,8 @@ class TabPage(val tab: Tab) {
     /** True until the first hero load finishes (then the layout settles, even if empty). */
     var heroLoading by mutableStateOf(tab != Tab.Apps)
     var rowsLoading by mutableStateOf(tab != Tab.Apps)
+    /** The rows on screen are the saved ones from an earlier run; fresh rows still need loading. */
+    var rowsCached = false
 
     var row by mutableIntStateOf(Zone.BAR)
     var heroPage by mutableIntStateOf(0)
