@@ -14,6 +14,7 @@ import androidx.lifecycle.viewModelScope
 import com.hamad.tvhome.home.Bar
 import com.hamad.tvhome.home.ContentRepository
 import com.hamad.tvhome.home.HeroItem
+import com.hamad.tvhome.home.HeroStore
 import com.hamad.tvhome.home.Providers
 import com.hamad.tvhome.home.ShelfCursor
 import com.hamad.tvhome.home.ShelfNav
@@ -106,11 +107,17 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     private var settings: LauncherSettings = prefs.state.value
     private var region: String = settings.contentRegion
     private val loads = HashMap<Tab, Job>()
+    /** Fresh hero items, art already kept on disk, waiting to replace the shown ones one at a time. */
+    private val heroQueue = HashMap<Tab, ArrayDeque<HeroItem>>()
+    /** The complete fresh stack per tab, put in whole when nobody is looking. */
+    private val heroFresh = HashMap<Tab, List<HeroItem>>()
+
     private var nudgeSeq = 0L
 
     init {
         autoplay = settings.topShelfAutoplay
         pages.getValue(Tab.Home).row = Zone.HERO
+        restoreSavedHero()
         reload()
         viewModelScope.launch { prefs.state.collect(::applySettings) }
         viewModelScope.launch {
@@ -125,6 +132,93 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
                 delay(WEATHER_REFRESH_MS)
             }
         }
+    }
+
+    // ── Saved hero, gradual refresh ─────────────────────────────────────────────────────────
+
+    /** The last stack that loaded, shown at once (offline, slow network, cold start). */
+    private fun restoreSavedHero() {
+        viewModelScope.launch {
+            for (t in listOf(Tab.Home, Tab.Movies, Tab.Shows)) {
+                val saved = HeroStore.load(getApplication(), t)
+                val p = pages.getValue(t)
+                if (saved.isEmpty() || p.hero.isNotEmpty()) continue
+                p.hero = saved
+                p.heroPage = 0
+                p.heroLoading = false
+                settleFocus(p)
+            }
+        }
+        viewModelScope.launch {
+            while (true) {
+                delay(HERO_SWAP_MS)
+                for (t in heroQueue.keys.toList()) tickHeroSwap(t)
+            }
+        }
+    }
+
+    /**
+     * A new lineup arrived. An empty hero takes it at once; otherwise each new item is downloaded
+     * and kept first, then queued to replace one shown item at a time (seen as the normal
+     * crossfade), so a slow connection never blanks the hero or swaps everything in one jump.
+     */
+    private fun offerHero(tab: Tab, p: TabPage, fresh: List<HeroItem>) {
+        val app = getApplication<Application>()
+        if (p.hero.isEmpty()) {
+            p.hero = fresh
+            p.heroPage = p.heroPage.coerceIn(0, fresh.lastIndex)
+            viewModelScope.launch { HeroStore.save(app, tab, fresh.filter { HeroStore.keep(app, it) }) }
+            return
+        }
+        heroQueue.remove(tab)
+        heroFresh.remove(tab)
+        viewModelScope.launch {
+            val kept = ArrayList<HeroItem>()
+            for (item in fresh) {
+                if (!HeroStore.keep(app, item)) continue
+                kept += item
+                if (p.hero.none { it.title.id == item.title.id }) heroQueue.getOrPut(tab) { ArrayDeque() }.addLast(item)
+                heroFresh[tab] = kept.toList()
+                if (!heroVisible(tab)) flushHero(tab)
+            }
+            HeroStore.save(app, tab, kept)
+        }
+    }
+
+    private fun heroVisible(tab: Tab) = resumed && this.tab == tab
+
+    /** Nobody is looking at this hero: put the whole fresh stack in. */
+    private fun flushHero(tab: Tab) {
+        val fresh = heroFresh[tab] ?: return
+        heroQueue.remove(tab)
+        if (fresh.isEmpty()) return
+        val p = pages.getValue(tab)
+        p.hero = fresh
+        p.heroPage = 0
+        settleFocus(p)
+    }
+
+    /** Replaces the item at [index] (or adds one) with the next fresh item; false when none waits. */
+    private fun swapHeroInto(p: TabPage, index: Int): Boolean {
+        val q = heroQueue[p.tab] ?: return false
+        val next = q.removeFirstOrNull()
+        if (q.isEmpty()) heroQueue.remove(p.tab)
+        next ?: return false
+        val list = p.hero.toMutableList()
+        if (index in list.indices) list[index] = next else list.add(next)
+        p.hero = list
+        return true
+    }
+
+    /**
+     * The slow lane: while autoplay is paging, swaps happen on the page it turns to (see
+     * [autoAdvance]); otherwise the shown page cross-fades to one new item every [HERO_SWAP_MS].
+     */
+    private fun tickHeroSwap(tab: Tab) {
+        if (!heroVisible(tab)) return flushHero(tab)
+        val p = pages.getValue(tab)
+        val autoplaying = autoplay && p.row < 0 && p.hero.size > 1 && p.autoAdvances < p.hero.size && sheet == null
+        if (!autoplaying) swapHeroInto(p, p.heroPage)
     }
 
     fun reload() {
@@ -174,6 +268,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     fun onPause() {
         pausedAt = System.currentTimeMillis()
         resumed = false
+        heroFresh.keys.toList().forEach(::flushHero)
     }
 
     private val screenOff = object : android.content.BroadcastReceiver() {
@@ -225,7 +320,8 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         pages.values.forEach(::settleFocus)
     }
 
-    private fun isEmpty(p: TabPage) = p.tab != Tab.Apps && p.hero.isEmpty() && p.rows.isEmpty()
+    /** Rows are never saved, so a page showing only a saved hero still loads (and refreshes that hero). */
+    private fun isEmpty(p: TabPage) = p.tab != Tab.Apps && p.rows.isEmpty()
 
     /** Loads every content tab up front so switching tabs never waits on the network. */
     fun prefetchTabs() {
@@ -240,18 +336,15 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         val reg = region
         val installed = allApps.mapTo(HashSet()) { it.packageName }
         if (isEmpty(p)) {
-            p.heroLoading = true
+            if (p.hero.isEmpty()) p.heroLoading = true
             p.rowsLoading = true
         }
         loads[tab] = viewModelScope.launch {
             val hero = content.hero(tab, reg, installed)
             if (reg != region) return@launch
-            // Keep the last known-good real hero during an outage. Its artwork remains usable
-            // from Coil's cache; an empty network result must not erase the current title/art.
-            if (hero.isNotEmpty()) {
-                p.hero = hero
-                p.heroPage = p.heroPage.coerceIn(0, hero.lastIndex)
-            }
+            // Keep the last known-good real hero during an outage (saved on disk, see HeroStore);
+            // an empty network result never erases it, and a new one is swapped in gradually.
+            if (hero.isNotEmpty()) offerHero(tab, p, hero)
             p.heroLoading = false
             settleFocus(p)
             val rows = content.rows(tab, reg, installed)
@@ -285,8 +378,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
                 val hero = content.hero(tab, reg, installed)
                 if (reg != region) return@launch
                 if (hero.isNotEmpty()) {
-                    p.hero = hero
-                    p.heroPage = p.heroPage.coerceIn(0, hero.lastIndex)
+                    offerHero(tab, p, hero)
                     p.heroLoading = false
                     settleFocus(p)
                     return@launch
@@ -435,6 +527,8 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     /** Autoplay: one page per call; stops after one full loop so an idle screen goes still. */
     fun autoAdvance() {
         val p = page
+        // A fresh item waiting? It takes the page about to be shown, so it arrives with the turn.
+        swapHeroInto(p, if (p.hero.size < 2) p.hero.size else (p.heroPage + 1) % p.hero.size)
         if (p.hero.size < 2) return
         p.heroPage = (p.heroPage + 1) % p.hero.size
         // Not counted: automatic rotation keeps going; only paging by hand pauses it.
@@ -533,7 +627,10 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
                 val next = ShelfNav.move(ShelfCursor(p.heroPage, p.heroButton), p.hero.size, dir)
                     ?: return nudge(dir)
                 // Paging by hand ends autoplay until focus leaves the hero (HIG: "until focused").
-                if (next.page != p.heroPage) p.autoAdvances = p.hero.size
+                if (next.page != p.heroPage) {
+                    p.autoAdvances = p.hero.size
+                    swapHeroInto(p, next.page)
+                }
                 p.heroPage = next.page
                 p.heroButton = next.button
                 tick()
@@ -830,6 +927,8 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         private const val PREFETCH_DELAY_MS = 4_000L
         private const val WEATHER_REFRESH_MS = 20L * 60 * 1000
         /** Hero-only retry schedule: right away, then backing off to every two minutes. */
+        /** One saved hero item is replaced by a fresh one this often while the hero is in view. */
+        private const val HERO_SWAP_MS = 9_000L
         private val HERO_RETRY_MS = listOf(0L, 5_000L, 15_000L, 30_000L, 60_000L) + List(30) { 120_000L }
 
         fun barKey(slot: Int) = "bar:$slot"

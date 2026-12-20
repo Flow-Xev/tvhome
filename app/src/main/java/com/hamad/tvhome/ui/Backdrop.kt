@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import coil3.SingletonImageLoader
 import coil3.request.SuccessResult
 import coil3.toBitmap
+import com.hamad.tvhome.R
 import com.hamad.tvhome.design.TvColors
 import com.hamad.tvhome.home.ShelfImages
 import kotlin.math.max
@@ -87,16 +88,22 @@ private class BackdropState {
 fun Backdrop(url: String?, plain: Boolean, scroll: () -> Float, heroH: Float, lifted: Boolean, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val state = remember { BackdropState() }
-    LaunchedEffect(url, lifted) {
-        if (url == null) return@LaunchedEffect state.show(null)
+    LaunchedEffect(url, lifted, plain) {
+        if (plain) return@LaunchedEffect state.show(null)
+        // Never an empty hero: no title yet (first start offline) shows the designed fallback, and
+        // art that fails to load keeps what is on screen instead of dropping to black.
+        if (url == null) return@LaunchedEffect state.show(HeroArt.fallback(context, lifted))
         val art = try {
             HeroArt.get(context, url, lifted)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             null
-        } ?: return@LaunchedEffect state.show(null)
-        state.show(art)
+        }
+        when {
+            art != null -> state.show(art)
+            state.current == null -> state.show(HeroArt.fallback(context, lifted))
+        }
     }
     Spacer(
         modifier
@@ -159,13 +166,34 @@ object HeroArt {
         return baked
     }
 
-    private fun bake(src: Bitmap, lifted: Boolean): Bitmap {
+    /**
+     * The hero when there is no title to show yet (first start without a network): the launcher's
+     * own mountain wallpaper, dimmed to an ambient level and given the same scrims as real art, so
+     * the page reads as designed rather than empty. Invents no content.
+     */
+    suspend fun fallback(context: Context, lifted: Boolean): ImageBitmap? {
+        val key = "fallback|$lifted"
+        cache.get(key)?.let { return it }
+        val baked = withContext(ShelfImages.background) {
+            runCatching {
+                val opts = android.graphics.BitmapFactory.Options().apply { inScaled = false }
+                val src = android.graphics.BitmapFactory.decodeResource(context.resources, R.drawable.depth_mountain, opts)
+                    ?: return@runCatching null
+                bake(src, lifted, dim = FALLBACK_DIM)
+            }.getOrNull()
+        }?.asImageBitmap() ?: return null
+        cache.put(key, baked)
+        return baked
+    }
+
+    private fun bake(src: Bitmap, lifted: Boolean, dim: Float = 0f): Bitmap {
         val w = src.width.toFloat()
         val h = src.height.toFloat()
         val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
         canvas.drawBitmap(src, 0f, 0f, null)
         val paint = Paint()
+        if (dim > 0f) canvas.drawColor(black(dim))
         fun shade(x0: Float, y0: Float, x1: Float, y1: Float, colors: IntArray, stops: FloatArray, rect: RectF) {
             paint.shader = LinearGradient(x0, y0, x1, y1, colors, stops, Shader.TileMode.CLAMP)
             canvas.drawRect(rect, paint)
@@ -188,4 +216,6 @@ object HeroArt {
     private fun black(alpha: Float): Int = android.graphics.Color.argb((alpha * 255).roundToInt(), 0, 0, 0)
 
     private const val CACHE_PAGES = 4
+    /** Ambient level for the fallback wallpaper: present, but quieter than real artwork. */
+    private const val FALLBACK_DIM = 0.35f
 }
