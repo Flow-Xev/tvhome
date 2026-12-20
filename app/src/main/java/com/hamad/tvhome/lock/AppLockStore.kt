@@ -142,11 +142,20 @@ class AppLockStore(context: Context) {
         if (pkg !in s.unlocked) write(s.copy(unlocked = s.unlocked + pkg))
     }
 
-    /** The user moved on: every app that was opened with the passcode locks again, except [keep]. */
+    /**
+     * The user moved on: every app that was opened with the passcode locks again, except [keep]
+     * and the pages unlocked inside it (a Settings App-info page is keyed "settingsPkg#target").
+     */
     fun relockAllExcept(keep: String?) {
         val s = read()
-        val next = if (keep != null && keep in s.unlocked) setOf(keep) else emptySet()
+        val next = if (keep == null) emptySet() else s.unlocked.filterTo(HashSet()) { it == keep || it.startsWith("$keep#") }
         if (next != s.unlocked) write(s.copy(unlocked = next))
+    }
+
+    /** A protected system page (App info, uninstall, Accessibility) keyed by [key] still needs the passcode. */
+    fun pageNeedsPasscode(key: String): Boolean {
+        val s = read()
+        return s.hash.isNotEmpty() && s.locked.isNotEmpty() && key !in s.unlocked
     }
 
     private companion object {

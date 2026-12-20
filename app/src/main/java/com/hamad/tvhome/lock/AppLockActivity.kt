@@ -77,6 +77,7 @@ import com.hamad.tvhome.design.TvShapes
 import com.hamad.tvhome.design.TvRow
 import com.hamad.tvhome.design.TvType
 import com.hamad.tvhome.design.tvLift
+import com.hamad.tvhome.design.LiquidGlass.liquidGlass
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -97,22 +98,34 @@ class AppLockActivity : ComponentActivity() {
     private var mode = MODE_MANAGE
     private var target: String? = null
     private var done = false
+    /** Guarding a system page (Settings App info, uninstall, Accessibility): target is "page#package". */
+    private var isPage = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = AppLockStore(this)
         mode = intent.getStringExtra(EXTRA_MODE) ?: MODE_MANAGE
         target = intent.getStringExtra(EXTRA_PACKAGE)
+        isPage = target?.contains('#') == true
         val first = when {
             !store.hasPasscode -> Step.Choose
             mode == MODE_LOCK -> { target?.let { store.setLocked(it, true) }; finish(); return }
             else -> Step.Verify
         }
-        val (label, art) = appInfo(target)
+        val (label, art) = appInfo(target?.substringAfter('#'))
         setContent {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                 LockScreen(first, label, art)
             }
+        }
+    }
+
+    /** The guard asked again for another app or page while this screen was up: start over for it. */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.getStringExtra(EXTRA_PACKAGE) != target || (intent.getStringExtra(EXTRA_MODE) ?: MODE_MANAGE) != mode) {
+            setIntent(intent)
+            recreate()
         }
     }
 
@@ -131,8 +144,9 @@ class AppLockActivity : ComponentActivity() {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() = cancel()
 
+    /** Back with nothing typed, or Cancel: a lock screen never reveals what it covers, it goes Home. */
     private fun cancel() {
-        if (mode == MODE_GUARD) goHome()
+        if (mode == MODE_GUARD || mode == MODE_OPEN) goHome()
         finish()
     }
 
@@ -200,6 +214,7 @@ class AppLockActivity : ComponentActivity() {
         var chosen by remember { mutableStateOf("") }
         var message by remember { mutableStateOf<String?>(null) }
         var lockout by remember { mutableIntStateOf(store.lockoutSeconds()) }
+        var busy by remember { mutableStateOf(false) }
         val shake = remember { Animatable(0f) }
         val scope = rememberCoroutineScope()
 
@@ -208,7 +223,9 @@ class AppLockActivity : ComponentActivity() {
         }
 
         fun shakeIt() {
-            scope.launch { for (x in listOf(26f, -22f, 16f, -10f, 5f, 0f)) shake.animateTo(x, tween(50)) }
+            scope.launch {
+                for (x in listOf(30f, -26f, 20f, -14f, 8f, -3f, 0f)) shake.animateTo(x, tween(45))
+            }
         }
 
         fun submit(code: String) {
@@ -236,22 +253,25 @@ class AppLockActivity : ComponentActivity() {
                 Step.Manage -> Unit
             }
             pin = ""
+            busy = false
         }
 
         fun type(d: Char) {
-            if (lockout > 0 || step == Step.Manage) return
+            if (lockout > 0 || busy || step == Step.Manage) return
             if (pin.length < PIN_LENGTH) {
                 pin += d
                 message = null
                 if (pin.length == PIN_LENGTH) {
+                    busy = true
                     val code = pin
-                    scope.launch { delay(160); submit(code) }
+                    // Long enough for the fourth dot to land before it is checked.
+                    scope.launch { delay(180); submit(code) }
                 }
             }
         }
 
         fun erase(): Boolean {
-            if (pin.isEmpty()) return false
+            if (pin.isEmpty() || busy) return false
             pin = pin.dropLast(1)
             return true
         }
@@ -259,7 +279,7 @@ class AppLockActivity : ComponentActivity() {
         Box(
             Modifier
                 .fillMaxSize()
-                .background(TvColors.AppBackground)
+                .background(Color.Black)
                 .onPreviewKeyEvent { e ->
                     if (step == Step.Manage) return@onPreviewKeyEvent false
                     if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
@@ -271,7 +291,8 @@ class AppLockActivity : ComponentActivity() {
                         code in AndroidKeyEvent.KEYCODE_NUMPAD_0..AndroidKeyEvent.KEYCODE_NUMPAD_9 -> {
                             type('0' + (code - AndroidKeyEvent.KEYCODE_NUMPAD_0)); true
                         }
-                        e.key == Key.Backspace || code == AndroidKeyEvent.KEYCODE_DEL -> { erase(); true }
+                        e.key == Key.Backspace || code == AndroidKeyEvent.KEYCODE_DEL ||
+                            code == AndroidKeyEvent.KEYCODE_FORWARD_DEL -> { erase(); true }
                         e.key == Key.Back || code == AndroidKeyEvent.KEYCODE_ESCAPE -> {
                             if (!erase()) cancel(); true
                         }
@@ -280,97 +301,118 @@ class AppLockActivity : ComponentActivity() {
                 },
             contentAlignment = Alignment.Center,
         ) {
-            // The app's own artwork, stretched from a tiny copy (a cheap, smooth blur that works on
-            // Android 11), dimmed so the passcode reads on any picture.
-            art.wash?.let {
-                Image(
-                    it, null,
-                    Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop,
-                    filterQuality = FilterQuality.High,
-                    alpha = 0.85f,
-                )
-            }
-            Box(
-                Modifier.fillMaxSize().background(
-                    Brush.verticalGradient(0f to Color(0x99000000), 0.5f to Color(0xC7000000), 1f to Color(0xEB000000)),
-                ),
-            )
+            LockBackdrop(art)
             if (step == Step.Manage) {
                 ManageScreen(message) { step = Step.Choose; message = null }
                 return@Box
             }
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.fillMaxWidth(),
+            Row(
+                Modifier.fillMaxSize().padding(horizontal = LockDims.SideMargin),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                AppBadge(art.icon)
-                Spacer(Modifier.height(24.dp))
-                BasicText(
-                    when (step) {
-                        Step.Choose -> "Choose a Passcode"
-                        Step.Confirm -> "Verify Passcode"
-                        else -> "Enter Passcode"
-                    },
-                    style = TvType.Title3,
-                )
-                Spacer(Modifier.height(8.dp))
-                val warn = lockout > 0 || (message != null && message != "Passcode saved")
-                BasicText(
-                    when {
-                        lockout > 0 -> "Too many attempts. Try again in ${lockout}s."
-                        message != null -> message.orEmpty()
-                        step == Step.Choose && mode != MODE_MANAGE -> "Choose a 4-digit passcode for App Lock."
-                        step == Step.Choose -> "Use the keyboard or the number keys on your remote."
-                        step == Step.Confirm -> "Enter the same passcode again."
-                        label != null && mode == MODE_REMOVE -> "Enter your passcode to unlock $label."
-                        label != null -> "$label is locked."
-                        else -> "Enter your App Lock passcode."
-                    },
-                    style = TvType.Caption1.copy(color = if (warn) TvColors.Red else TvColors.SecondaryLabel),
-                )
-                Spacer(Modifier.height(34.dp))
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    modifier = Modifier.graphicsLayer { translationX = shake.value },
-                ) {
-                    repeat(PIN_LENGTH) { i -> PinField(filled = i < pin.length, current = i == pin.length && lockout == 0) }
+                // Leading half: what is locked, and the passcode so far.
+                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                    AppBadge(art.icon)
+                    Spacer(Modifier.height(22.dp))
+                    BasicText(
+                        when (step) {
+                            Step.Choose -> "Choose a Passcode"
+                            Step.Confirm -> "Verify Passcode"
+                            else -> label ?: "Enter Passcode"
+                        },
+                        style = TvType.Title3.copy(textAlign = TextAlign.Center),
+                        maxLines = 1,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    val warn = lockout > 0 || (message != null && message != "Passcode saved")
+                    BasicText(
+                        when {
+                            lockout > 0 -> "Too many attempts. Try again in ${lockout}s."
+                            message != null -> message.orEmpty()
+                            step == Step.Choose && mode != MODE_MANAGE -> "Choose a 4-digit passcode for App Lock."
+                            step == Step.Choose -> "Use the keypad or the number keys on your remote."
+                            step == Step.Confirm -> "Enter the same passcode again."
+                            isPage -> "Enter your passcode to change this in Settings."
+                            label != null && mode == MODE_REMOVE -> "Enter your passcode to unlock $label."
+                            label != null -> "Locked. Enter your passcode to open."
+                            else -> "Enter your App Lock passcode."
+                        },
+                        style = TvType.Caption1.copy(
+                            color = if (warn) TvColors.Red else TvColors.SecondaryLabel,
+                            textAlign = TextAlign.Center,
+                        ),
+                    )
+                    Spacer(Modifier.height(30.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(LockDims.DotGap),
+                        modifier = Modifier.graphicsLayer { translationX = shake.value },
+                    ) {
+                        repeat(PIN_LENGTH) { i -> PinDot(filled = i < pin.length, error = warn && pin.isEmpty()) }
+                    }
                 }
-                Spacer(Modifier.height(44.dp))
-                DigitKeyboard(
-                    enabled = lockout == 0,
-                    onDigit = ::type,
-                    onDelete = { erase() },
-                )
-                Spacer(Modifier.height(28.dp))
-                TvButton("Cancel", onClick = ::cancel, width = 160.dp)
+                // Trailing half: the keypad on a glass platter.
+                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                    Keypad(enabled = lockout == 0 && !busy, onDigit = ::type, onDelete = { erase() }, onCancel = ::cancel)
+                }
             }
         }
     }
 
-    /** The locked app's icon in a rounded tile, with a small lock badge on its corner. */
+    /**
+     * The locked app's own artwork stretched from a tiny copy (a cheap, smooth blur that works on
+     * Android 11), under a dark scrim and a vignette so white type reads on any picture.
+     */
+    @Composable
+    private fun LockBackdrop(art: AppArt) {
+        art.wash?.let {
+            Image(
+                it, null,
+                Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+                filterQuality = FilterQuality.High,
+                alpha = 0.9f,
+            )
+        } ?: Box(Modifier.fillMaxSize().background(TvColors.AppBackground))
+        Box(
+            Modifier.fillMaxSize().background(
+                Brush.verticalGradient(0f to Color(0x8C000000), 0.55f to Color(0xB8000000), 1f to Color(0xE6000000)),
+            ),
+        )
+        Box(
+            Modifier.fillMaxSize().background(
+                Brush.radialGradient(0.55f to Color.Transparent, 1f to Color(0x99000000)),
+            ),
+        )
+    }
+
+    /** The locked app's tile, large, with a padlock badge on its corner. */
     @Composable
     private fun AppBadge(icon: ImageBitmap?) {
-        Box(Modifier.size(width = 132.dp, height = 84.dp)) {
+        Box(Modifier.size(width = LockDims.TileW + 16.dp, height = LockDims.TileH + 16.dp)) {
             Box(
                 Modifier
                     .align(Alignment.Center)
-                    .size(width = 120.dp, height = 72.dp)
-                    .clip(RoundedCornerShape(TvDims.IconCorner))
-                    .background(TvColors.IdleFill),
+                    .size(width = LockDims.TileW, height = LockDims.TileH)
+                    .graphicsLayer {
+                        shadowElevation = 24.dp.toPx()
+                        shape = RoundedCornerShape(TvDims.CornerLarge)
+                        clip = true
+                    }
+                    .background(TvColors.MaterialRegular),
                 contentAlignment = Alignment.Center,
             ) {
                 if (icon != null) Image(icon, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                else LockGlyph(Modifier.size(30.dp), TvColors.Label)
+                else LockGlyph(Modifier.size(44.dp), TvColors.Label)
             }
             Box(
                 Modifier
                     .align(Alignment.BottomEnd)
-                    .size(30.dp)
-                    .clip(CircleShape)
+                    .size(36.dp)
+                    .graphicsLayer { shadowElevation = 8.dp.toPx(); shape = CircleShape; clip = true }
                     .background(TvColors.FocusedFill),
                 contentAlignment = Alignment.Center,
-            ) { LockGlyph(Modifier.size(15.dp), TvColors.FocusedLabel) }
+            ) { LockGlyph(Modifier.size(18.dp), TvColors.FocusedLabel) }
         }
     }
 
@@ -398,95 +440,147 @@ class AppLockActivity : ComponentActivity() {
         }
     }
 
-    /** One digit of the passcode: a tvOS text-field box that shows a dot once typed. */
+    /** One passcode digit: a ring that fills with a springy pop as it is typed, red after a miss. */
     @Composable
-    private fun PinField(filled: Boolean, current: Boolean) {
+    private fun PinDot(filled: Boolean, error: Boolean) {
         val pop = remember { Animatable(1f) }
-        LaunchedEffect(filled) { if (filled) { pop.snapTo(1.4f); pop.animateTo(1f, spring(dampingRatio = 0.55f)) } }
-        val shape = RoundedCornerShape(TvDims.Corner)
-        Box(
-            Modifier
-                .size(width = 58.dp, height = 66.dp)
-                .clip(shape)
-                .background(if (current) Color(0x33FFFFFF) else TvColors.IdleFill)
-                .border(if (current) 2.dp else 1.dp, if (current) Color(0xCCFFFFFF) else TvColors.Separator, shape),
-            contentAlignment = Alignment.Center,
-        ) {
+        val fill = remember { Animatable(if (filled) 1f else 0f) }
+        LaunchedEffect(filled) {
             if (filled) {
-                Box(
-                    Modifier
-                        .size(16.dp)
-                        .graphicsLayer { scaleX = pop.value; scaleY = pop.value }
-                        .clip(CircleShape)
-                        .background(TvColors.Label),
-                )
+                launch { fill.animateTo(1f, tween(90)) }
+                pop.snapTo(1.35f)
+                pop.animateTo(1f, spring(dampingRatio = 0.5f, stiffness = 600f))
+            } else {
+                fill.animateTo(0f, tween(120))
             }
+        }
+        val ring = if (error) TvColors.Red else TvColors.Label
+        Canvas(
+            Modifier
+                .size(LockDims.Dot)
+                .graphicsLayer { scaleX = pop.value; scaleY = pop.value },
+        ) {
+            val r = size.minDimension / 2f
+            drawCircle(ring.copy(alpha = 0.85f), r - 1.5.dp.toPx(), style = Stroke(2.dp.toPx()))
+            if (fill.value > 0f) drawCircle(TvColors.Label, (r - 1.5.dp.toPx()) * fill.value)
         }
     }
 
     /**
-     * The tvOS passcode keyboard: one row of digits on a frosted platter, then Delete. Left and
-     * Right walk the row (it wraps), like the Apple TV's Restrictions passcode.
+     * A phone-style 3×4 keypad sized for the couch: 1–9, then Cancel · 0 · Delete. The D-pad walks
+     * it (Compose 2-D focus search), OK presses the focused key; number keys type directly.
      */
     @Composable
-    private fun DigitKeyboard(enabled: Boolean, onDigit: (Char) -> Unit, onDelete: () -> Unit) {
-        val first = remember { FocusRequester() }
-        LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
-        Row(
+    private fun Keypad(enabled: Boolean, onDigit: (Char) -> Unit, onDelete: () -> Unit, onCancel: () -> Unit) {
+        val start = remember { FocusRequester() }
+        LaunchedEffect(Unit) { runCatching { start.requestFocus() } }
+        val alpha = remember { Animatable(1f) }
+        LaunchedEffect(enabled) { alpha.animateTo(if (enabled) 1f else 0.45f, tween(200)) }
+        Column(
             Modifier
-                .clip(TvShapes.Capsule)
-                .background(TvColors.MaterialThin)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .graphicsLayer { this.alpha = alpha.value }
+                .clip(RoundedCornerShape(LockDims.PadCorner))
+                .liquidGlass(RoundedCornerShape(LockDims.PadCorner), intensity = 0.35f)
+                .padding(LockDims.PadInset),
+            verticalArrangement = Arrangement.spacedBy(LockDims.KeyGap),
         ) {
-            "1234567890".forEachIndexed { i, d ->
-                DigitKey(
-                    d.toString(),
-                    enabled = enabled,
-                    modifier = if (i == 0) Modifier.focusRequester(first) else Modifier,
-                ) { onDigit(d) }
+            listOf("123", "456", "789").forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(LockDims.KeyGap)) {
+                    row.forEach { d ->
+                        PadKey(
+                            modifier = if (d == '5') Modifier.focusRequester(start) else Modifier,
+                            enabled = enabled,
+                            onClick = { onDigit(d) },
+                        ) { fg -> BasicText(d.toString(), style = TvType.Title3.copy(color = fg, textAlign = TextAlign.Center)) }
+                    }
+                }
             }
-            Spacer(Modifier.width(6.dp))
-            DigitKey("Delete", enabled = true, wide = true) { onDelete() }
+            Row(horizontalArrangement = Arrangement.spacedBy(LockDims.KeyGap)) {
+                PadKey(enabled = true, subtle = true, onClick = onCancel) { fg ->
+                    BasicText("Cancel", style = TvType.Caption1.copy(color = fg, textAlign = TextAlign.Center))
+                }
+                PadKey(enabled = enabled, onClick = { onDigit('0') }) { fg ->
+                    BasicText("0", style = TvType.Title3.copy(color = fg, textAlign = TextAlign.Center))
+                }
+                PadKey(enabled = true, subtle = true, onClick = onDelete) { fg -> DeleteGlyph(Modifier.size(30.dp, 22.dp), fg) }
+            }
         }
     }
 
+    /** Backspace arrow drawn from a path. */
     @Composable
-    private fun DigitKey(
-        text: String,
+    private fun DeleteGlyph(modifier: Modifier, color: Color) {
+        Canvas(modifier) {
+            val w = size.width
+            val h = size.height
+            val s = 2.dp.toPx()
+            val body = androidx.compose.ui.graphics.Path().apply {
+                moveTo(w * 0.30f, s); lineTo(w - s, s); lineTo(w - s, h - s); lineTo(w * 0.30f, h - s)
+                lineTo(s, h / 2f); close()
+            }
+            drawPath(body, color, style = Stroke(s, join = androidx.compose.ui.graphics.StrokeJoin.Round))
+            val cx = w * 0.62f
+            val cy = h / 2f
+            val d = h * 0.2f
+            drawLine(color, Offset(cx - d, cy - d), Offset(cx + d, cy + d), s, androidx.compose.ui.graphics.StrokeCap.Round)
+            drawLine(color, Offset(cx - d, cy + d), Offset(cx + d, cy - d), s, androidx.compose.ui.graphics.StrokeCap.Round)
+        }
+    }
+
+    /** One keypad key: a round glass key that lifts and turns white on focus and dips on press. */
+    @Composable
+    private fun PadKey(
         modifier: Modifier = Modifier,
-        enabled: Boolean = true,
-        wide: Boolean = false,
+        enabled: Boolean,
+        subtle: Boolean = false,
         onClick: () -> Unit,
+        content: @Composable (Color) -> Unit,
     ) {
         var focused by remember { mutableStateOf(false) }
-        val shape = if (wide) TvShapes.Capsule else CircleShape
+        val press = remember { Animatable(1f) }
+        val scope = rememberCoroutineScope()
+        val fg = when {
+            focused -> TvColors.FocusedLabel
+            !enabled -> TvColors.TertiaryLabel
+            else -> TvColors.Label
+        }
         Box(
             modifier
                 .onFocusChanged { focused = it.isFocused }
-                .size(width = if (wide) 104.dp else 54.dp, height = 54.dp)
-                .tvLift(focused, shape, scale = 1.18f)
-                .background(if (focused) TvColors.FocusedFill else Color.Transparent)
+                .size(LockDims.Key)
+                .graphicsLayer { scaleX = press.value; scaleY = press.value }
+                .tvLift(focused, CircleShape, scale = 1.16f)
+                .background(
+                    when {
+                        focused -> TvColors.FocusedFill
+                        subtle -> Color.Transparent
+                        else -> TvColors.IdleFill
+                    },
+                )
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                    onClick = { if (enabled) onClick() },
+                    onClick = {
+                        if (!enabled) return@clickable
+                        scope.launch { press.snapTo(0.9f); press.animateTo(1f, spring(dampingRatio = 0.6f, stiffness = 700f)) }
+                        onClick()
+                    },
                 ),
             contentAlignment = Alignment.Center,
-        ) {
-            BasicText(
-                text,
-                style = (if (wide) TvType.Body else TvType.Headline).copy(
-                    color = when {
-                        focused -> TvColors.FocusedLabel
-                        !enabled -> TvColors.TertiaryLabel
-                        else -> TvColors.Label
-                    },
-                    textAlign = TextAlign.Center,
-                ),
-            )
-        }
+        ) { content(fg) }
+    }
+
+    /** Lock-screen sizes (dp = tvOS pt ÷ 2): keys big enough to read from the sofa, a 3×4 pad. */
+    private object LockDims {
+        val SideMargin = 80.dp
+        val TileW = 200.dp
+        val TileH = 120.dp
+        val Dot = 22.dp
+        val DotGap = 22.dp
+        val Key = 66.dp
+        val KeyGap = 16.dp
+        val PadInset = 22.dp
+        val PadCorner = 40.dp
     }
 
     private data class Launchable(val pkg: String, val label: String)

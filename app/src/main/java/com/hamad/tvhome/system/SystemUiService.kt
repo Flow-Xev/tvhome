@@ -15,6 +15,13 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import com.hamad.tvhome.lock.AppLock
+import com.hamad.tvhome.lock.AppLockActivity
+import com.hamad.tvhome.lock.AppLockStore
+import com.hamad.tvhome.lock.LockGuard
+import com.hamad.tvhome.lock.LockShield
+import com.hamad.tvhome.lock.SettingsGuard
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
@@ -114,7 +121,7 @@ class SystemUiService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        com.hamad.tvhome.lock.LockShield.attach(this)
+        LockShield.attach(this)
         autoSearch = AutoSearch(this)
         androidx.core.content.ContextCompat.registerReceiver(
             this, searchReceiver, android.content.IntentFilter("com.hamad.tvhome.AUTO_SEARCH"),
@@ -130,6 +137,14 @@ class SystemUiService : AccessibilityService() {
             addDataScheme("package")
         }
         ContextCompat.registerReceiver(this, packageReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        val screen = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+            addAction(Intent.ACTION_DREAMING_STARTED)
+            addAction(Intent.ACTION_DREAMING_STOPPED)
+        }
+        ContextCompat.registerReceiver(this, screenReceiver, screen, ContextCompat.RECEIVER_NOT_EXPORTED)
     }
 
     override fun onDestroy() {
@@ -140,9 +155,11 @@ class SystemUiService : AccessibilityService() {
         clipboard.reset()
         dismissOverlayNow()
         mouse.hide()
-        com.hamad.tvhome.lock.LockShield.detach()
+        LockShield.detach()
         holdTask?.let(main::removeCallbacks)
         runCatching { unregisterReceiver(packageReceiver) }
+        runCatching { unregisterReceiver(screenReceiver) }
+        main.removeCallbacks(windowsCheck)
         scope.cancel()
         super.onDestroy()
     }
@@ -158,8 +175,18 @@ class SystemUiService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event?.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) return onWindowsChanged()
-        if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        event ?: return
+        when (event.eventType) {
+            AccessibilityEvent.TYPE_WINDOWS_CHANGED -> return scheduleWindowsCheck()
+            // Only requested while Settings or the package installer is in front (see setContentEvents).
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
+                val pkg = event.packageName?.toString() ?: return
+                if (SettingsGuard.watches(pkg)) scheduleWindowsCheck()
+                return
+            }
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> Unit
+            else -> return
+        }
         val pkg = event.packageName?.toString() ?: return
         // The stock Google TV home came to the front (a Home press that skipped the key filter,
         // a wake-up, a remote that sends Home below accessibility): bring this launcher back.
@@ -181,54 +208,179 @@ class SystemUiService : AccessibilityService() {
 
     // ---- App Lock ----------------------------------------------------------------------------
 
-    private val appLock by lazy { com.hamad.tvhome.lock.AppLockStore(this) }
-    private var lastWindowsCheck = 0L
+    private val appLock by lazy { AppLockStore(this) }
 
     /**
      * Any way a locked app reaches the front (Settings → App info → Open, Recents, another
-     * launcher, a voice assistant, a deep link, a notification, adb) is covered at once by a black
-     * shield and then the passcode screen. Leaving the app locks it again.
+     * launcher, a voice assistant, a deep link, a notification, its own secondary activities, adb)
+     * fires a window event for its package, whatever the activity class. It is covered at once by
+     * an opaque shield, then the passcode screen. Leaving the app locks it again.
      */
-    private fun guardLockedApp(pkg: String, cls: String) {
+    private fun guardLockedApp(pkg: String, cls: String, root: AccessibilityNodeInfo? = null) {
         if (pkg in TRANSIENT_PACKAGES || cls.contains("Keyboard", ignoreCase = true) || pkg.contains("inputmethod")) return
         if (pkg == packageName) {
             // Back on Home: everything opened with the passcode locks again
             if (cls.endsWith("MainActivity")) {
                 appLock.relockAllExcept(null)
-                com.hamad.tvhome.lock.LockShield.hide()
+                LockShield.hide()
+                setContentEvents(false)
             }
             return
         }
+        val watched = SettingsGuard.watches(pkg) && appLock.active
+        setContentEvents(watched)
         appLock.relockAllExcept(pkg)
-        if (!appLock.needsPasscode(pkg)) return
-        if (com.hamad.tvhome.lock.LockGuard.showingFor == pkg || com.hamad.tvhome.lock.LockGuard.isPending(pkg)) return
-        com.hamad.tvhome.lock.LockGuard.markPending(pkg)
-        com.hamad.tvhome.lock.LockShield.show()
+        if (appLock.needsPasscode(pkg)) return launchGuard(pkg)
+        if (watched) guardSystemPage(pkg, root)
+    }
+
+    /** Shield first, passcode screen next; checked again shortly in case the screen never came up. */
+    private fun launchGuard(key: String) {
+        if (LockGuard.showingFor == key || LockGuard.isPending(key)) return
+        LockGuard.markPending(key)
+        LockShield.show()
         pauseMedia()
-        runCatching { startActivity(com.hamad.tvhome.lock.AppLockActivity.guard(this, pkg)) }
+        runCatching { startActivity(AppLockActivity.guard(this, key)) }
             .onFailure {
                 // The passcode screen could not open: never leave the app usable, send the TV Home.
-                Log.w(TAG, "App Lock screen failed for $pkg", it)
-                com.hamad.tvhome.lock.LockShield.hide()
+                Log.w(TAG, "App Lock screen failed for $key", it)
+                LockShield.hide()
                 goHome()
             }
+        main.postDelayed({ scheduleWindowsCheck(0) }, GUARD_RECHECK_MS)
     }
 
     /**
-     * Window changes catch what a window-state event can miss: an app that returns to the front
-     * without a new activity (Back from a dialog, a closed picture-in-picture, a finished lock screen).
+     * Settings App-info and the uninstall dialog for a locked app (or for this launcher), and the
+     * Accessibility page that could switch the guard off, all need the passcode: from them a
+     * locked app could be opened, force-stopped, cleared or uninstalled.
      */
-    private fun onWindowsChanged() {
-        val now = SystemClock.uptimeMillis()
-        if (now - lastWindowsCheck < 250) return
-        lastWindowsCheck = now
-        if (!appLock.active) return
-        val front = runCatching {
-            windows.firstOrNull { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION && it.isActive }
-                ?.root?.packageName?.toString()
-        }.getOrNull() ?: return
-        if (front == packageName || front in TRANSIENT_PACKAGES) return
-        guardLockedApp(front, "")
+    private fun guardSystemPage(pkg: String, root: AccessibilityNodeInfo?) {
+        val r = root ?: runCatching { rootInActiveWindow }.getOrNull() ?: return
+        if (r.packageName?.toString() != pkg) return
+        val target = SettingsGuard.protectedTarget(
+            texts = visibleTexts(r),
+            installer = pkg in SettingsGuard.INSTALLER_PACKAGES,
+            labels = protectedLabels(),
+            guardLabel = guardLabel,
+            ownPackage = packageName,
+        ) ?: return
+        val key = "$pkg#$target"
+        if (appLock.pageNeedsPasscode(key)) launchGuard(key)
+    }
+
+    private fun visibleTexts(root: AccessibilityNodeInfo): List<String> {
+        val out = ArrayList<String>()
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var seen = 0
+        while (queue.isNotEmpty() && seen < TEXT_SCAN_LIMIT) {
+            val n = queue.removeFirst()
+            seen++
+            if (!n.isVisibleToUser) continue
+            n.text?.toString()?.takeIf { it.isNotBlank() }?.let(out::add)
+            n.contentDescription?.toString()?.takeIf { it.isNotBlank() }?.let(out::add)
+            for (i in 0 until n.childCount) n.getChild(i)?.let(queue::add)
+        }
+        return out
+    }
+
+    private var labelsFor: Set<String>? = null
+    private var labelCache: Map<String, String> = emptyMap()
+
+    /** Label → package for every locked app and this launcher, as Settings shows them. */
+    private fun protectedLabels(): Map<String, String> {
+        val locked = appLock.lockedApps
+        if (locked == labelsFor) return labelCache
+        val pm = packageManager
+        val skip = AppLock.SETTINGS_PACKAGES.toSet() + SettingsGuard.INSTALLER_PACKAGES
+        labelCache = (locked - skip + packageName).mapNotNull { p ->
+            runCatching { pm.getApplicationLabel(pm.getApplicationInfo(p, 0)).toString() to p }.getOrNull()
+        }.toMap()
+        labelsFor = locked
+        return labelCache
+    }
+
+    private val guardLabel: String? by lazy {
+        runCatching {
+            packageManager.getServiceInfo(android.content.ComponentName(this, SystemUiService::class.java), 0)
+                .loadLabel(packageManager).toString()
+        }.getOrNull()
+    }
+
+    /** Content events are costly over every app, so they are asked for only while a watched page is up. */
+    private var contentEvents = false
+
+    private fun setContentEvents(on: Boolean) {
+        if (on == contentEvents) return
+        val info = serviceInfo ?: return
+        val bit = AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+        info.eventTypes = if (on) info.eventTypes or bit else info.eventTypes and bit.inv()
+        serviceInfo = info
+        contentEvents = on
+    }
+
+    private var windowsScheduled = false
+    private val windowsCheck = Runnable {
+        windowsScheduled = false
+        checkWindows()
+    }
+
+    /** Throttled with a trailing run, so the last change of a burst is always checked. */
+    private fun scheduleWindowsCheck(delayMs: Long = WINDOWS_CHECK_MS) {
+        if (windowsScheduled) {
+            if (delayMs > 0) return
+            main.removeCallbacks(windowsCheck)
+        }
+        windowsScheduled = true
+        main.postDelayed(windowsCheck, delayMs)
+    }
+
+    private var pipCovered = false
+
+    /**
+     * Window changes catch what a window-state event can miss: an app that returns to the front
+     * without a new activity (Back from a dialog, task resume from Recents, a closed lock screen),
+     * a picture-in-picture window, and a Settings page that changed inside one activity.
+     */
+    private fun checkWindows() {
+        if (!appLock.active) {
+            LockShield.coverPip(null)
+            pipCovered = false
+            setContentEvents(false)
+            return
+        }
+        val all = runCatching { windows }.getOrNull() ?: return
+        val app = android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION
+        var pip: android.graphics.Rect? = null
+        for (w in all) {
+            if (w.type != app || !w.isInPictureInPictureMode) continue
+            val p = runCatching { w.root?.packageName?.toString() }.getOrNull() ?: continue
+            if (appLock.needsPasscode(p)) pip = android.graphics.Rect().also(w::getBoundsInScreen)
+        }
+        LockShield.coverPip(pip)
+        if (pip != null && !pipCovered) pauseMedia()
+        pipCovered = pip != null
+        val front = all.firstOrNull { it.type == app && it.isActive && !it.isInPictureInPictureMode }
+            ?: all.firstOrNull { it.type == app && it.isFocused && !it.isInPictureInPictureMode }
+            ?: return
+        val root = runCatching { front.root }.getOrNull() ?: return
+        val pkg = root.packageName?.toString() ?: return
+        if (pkg == packageName || pkg in TRANSIENT_PACKAGES) return
+        guardLockedApp(pkg, "", root)
+    }
+
+    /** Screen off or standby locks every app again; waking re-checks whatever is in front. */
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                Intent.ACTION_SCREEN_OFF, Intent.ACTION_DREAMING_STARTED -> {
+                    appLock.relockAllExcept(null)
+                    scheduleWindowsCheck(0)
+                }
+                else -> scheduleWindowsCheck(WAKE_CHECK_MS)
+            }
+        }
     }
 
     /** Stops a locked app's sound while its passcode screen is up. */
@@ -247,7 +399,7 @@ class SystemUiService : AccessibilityService() {
         val code = event.keyCode
         if (code == KeyEvent.KEYCODE_HOME) return onHomeKey(event)
         // While a locked app is covered and its passcode screen is opening, no key reaches the app.
-        if (com.hamad.tvhome.lock.LockShield.visible) return true
+        if (LockShield.visible) return true
         val first = event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0
         val capture = RemoteButtons.capture
         if (capture != null && first && code !in RemoteButtons.RESERVED && code != KeyEvent.KEYCODE_ESCAPE) {
@@ -386,7 +538,7 @@ class SystemUiService : AccessibilityService() {
      * fails do we ask the system.
      */
     private fun goHome() {
-        com.hamad.tvhome.lock.LockShield.hide()
+        LockShield.hide()
         passHomeUntil = SystemClock.uptimeMillis() + PASS_HOME_MS
         if (!openOwnHome()) performGlobalAction(GLOBAL_ACTION_HOME)
     }
@@ -505,7 +657,7 @@ class SystemUiService : AccessibilityService() {
         when (card) {
             is SwitcherCard.Home -> goHome()
             is SwitcherCard.App -> runCatching {
-                if (!com.hamad.tvhome.lock.AppLock.interceptStart(this, card.entry.launchIntent)) startActivity(card.entry.launchIntent)
+                if (!AppLock.interceptStart(this, card.entry.launchIntent)) startActivity(card.entry.launchIntent)
             }
                 .onFailure { Log.w(TAG, "Cannot open ${card.entry.packageName}", it) }
         }
@@ -535,6 +687,10 @@ class SystemUiService : AccessibilityService() {
         const val STOCK_LAUNCHER_X = "com.google.android.apps.tv.launcherx"
         const val STOCK_LAUNCHER_TV = "com.google.android.tvlauncher"
         const val SESSION_LIMIT = 30
+        const val WINDOWS_CHECK_MS = 150L
+        const val WAKE_CHECK_MS = 300L
+        const val GUARD_RECHECK_MS = 1_900L
+        const val TEXT_SCAN_LIMIT = 400
         val CLOSE_KEYS = setOf(KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE)
         val OWNED_KEYS = setOf(
             KeyEvent.KEYCODE_DPAD_UP,

@@ -53,6 +53,7 @@ object LockShield {
 
     fun detach() {
         hide()
+        coverPip(null)
         wm = null
         appContext = null
     }
@@ -80,6 +81,44 @@ object LockShield {
         val v = view ?: return
         view = null
         runCatching { wm?.removeView(v) }
+    }
+
+    private var pip: View? = null
+    private var pipBounds: android.graphics.Rect? = null
+
+    /**
+     * Picture-in-picture floats above every activity, the passcode screen included, so a locked
+     * app's PiP window is blacked out in place by its own overlay until it is unlocked or closed.
+     * [bounds] null removes the cover.
+     */
+    fun coverPip(bounds: android.graphics.Rect?) {
+        if (bounds == null) {
+            pipBounds = null
+            pip?.let { v -> pip = null; runCatching { wm?.removeView(v) } }
+            return
+        }
+        if (bounds == pipBounds && pip != null) return
+        val ctx = appContext ?: return
+        val manager = wm ?: return
+        val lp = WindowManager.LayoutParams(
+            bounds.width(), bounds.height(),
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.OPAQUE,
+        ).apply {
+            gravity = android.view.Gravity.TOP or android.view.Gravity.LEFT
+            x = bounds.left
+            y = bounds.top
+        }
+        pipBounds = android.graphics.Rect(bounds)
+        val existing = pip
+        if (existing != null) {
+            runCatching { manager.updateViewLayout(existing, lp) }
+            return
+        }
+        val v = View(ctx).apply { setBackgroundColor(android.graphics.Color.BLACK) }
+        if (runCatching { manager.addView(v, lp) }.isSuccess) pip = v
     }
 
     private const val SAFETY_MS = 4_000L
