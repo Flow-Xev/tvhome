@@ -590,10 +590,19 @@ class SystemUiService : AccessibilityService() {
         window.destroy()
     }
 
+    /** True while the frosted backdrop is being captured, so a second press can't open two panels. */
+    private var capturingFrost = false
+
     private fun showControlCenter() {
+        if (overlay != null || capturingFrost) return
         mouse.hide()
-        showOverlay { state ->
-            ControlCenter(state, controls) { kind -> onControlSelected(kind) }
+        capturingFrost = true
+        // Screenshot first (the overlay must not be in it), then open over the frosted copy.
+        FrostedBackdrop.capture(this) { frost ->
+            capturingFrost = false
+            showOverlay { state ->
+                ControlCenter(state, controls, frost) { kind -> onControlSelected(kind) }
+            }
         }
     }
 
