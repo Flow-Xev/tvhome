@@ -6,5 +6,6 @@
     android:canRequestFilterKeyEvents="true"
     android:canPerformGestures="true"
     android:canRetrieveWindowContent="true"
+    android:canTakeScreenshot="true"
     android:description="@string/system_ui_description"
     android:notificationTimeout="100" />
