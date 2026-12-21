@@ -8,19 +8,27 @@ import android.content.Context
  */
 object QsTiles {
     private const val FILE = "quick_settings"
-    private const val KEY = "tiles"
+    private const val KEY = "tiles_v2"
 
     /** Shown until the owner edits: the everyday set. The rest wait in "Add buttons". */
-    val DEFAULT_HIDDEN = setOf(CcKind.Storage, CcKind.Keyboard, CcKind.Accessibility, CcKind.Developer, CcKind.DateTime)
+    val DEFAULT_HIDDEN = setOf(CcKind.Stream, CcKind.Storage, CcKind.Keyboard, CcKind.Accessibility, CcKind.Developer, CcKind.DateTime)
 
     /**
      * The buttons to show: the saved order filtered to what still works on this box, or the
      * default set when nothing is saved (or the save is unreadable). Header buttons are always
      * shown separately and never appear here.
      */
+    /** Two rows of five. */
+    const val DEFAULT_ROUND_BUTTONS = 10
+
     fun resolve(saved: String?, available: List<CcKind>): List<CcKind> {
         val editable = available.filter { it.editable }
-        if (saved == null) return editable.filter { it !in DEFAULT_HIDDEN }
+        if (saved == null) {
+            // Two rows of round buttons by default, so the volume bar stays on screen.
+            val visible = editable.filter { it !in DEFAULT_HIDDEN }
+            val round = visible.filter { !it.pill && !it.wide }.take(DEFAULT_ROUND_BUTTONS).toSet()
+            return visible.filter { it.pill || it.wide || it in round }
+        }
         val byName = CcKind.entries.associateBy { it.name }
         return saved.split(',').mapNotNull { byName[it.trim()] }.distinct().filter { it in editable }
     }

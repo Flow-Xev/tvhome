@@ -15,6 +15,9 @@ class QsTilesTest {
         assertTrue(CcKind.Mute in shown)
         assertFalse(CcKind.Developer in shown)
         assertFalse(shown.any { it.header })
+        assertFalse(CcKind.Stream in shown)
+        assertTrue(CcKind.Volume in shown)
+        assertEquals(QsTiles.DEFAULT_ROUND_BUTTONS, shown.count { !it.pill && !it.wide })
     }
 
     @Test
