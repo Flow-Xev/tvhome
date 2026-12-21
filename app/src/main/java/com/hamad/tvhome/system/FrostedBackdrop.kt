@@ -31,8 +31,13 @@ object FrostedBackdrop {
     private const val THUMB_WIDTH = 160
     private const val BLUR_RADIUS = 4
     private const val BLUR_PASSES = 3
-    /** Never make the user wait longer than this for the panel; open unfrosted instead. */
-    private const val TIMEOUT_MS = 350L
+    /**
+     * Give up and open unfrosted after this. The panel opens as soon as the frost is ready; the
+     * limit is generous because a capture over a playing app is much slower than over Home.
+     */
+    private const val TIMEOUT_MS = 1_500L
+    /** A capture with no channel above this is blank: the video or window could not be read. */
+    private const val BLANK_LEVEL = 8
 
     private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "frost").apply { isDaemon = true } }
     private val main = Handler(Looper.getMainLooper())
@@ -49,7 +54,10 @@ object FrostedBackdrop {
                 }
             }
         }
-        main.postDelayed({ finish(null) }, TIMEOUT_MS)
+        main.postDelayed({
+            if (!done) Log.w(TAG, "Frost screenshot timed out")
+            finish(null)
+        }, TIMEOUT_MS)
         runCatching { takeScreenshot(service, finish) }.onFailure {
             Log.w(TAG, "Frost screenshot failed", it)
             finish(null)
@@ -81,7 +89,7 @@ object FrostedBackdrop {
         )
     }
 
-    private fun frost(source: Bitmap): ImageBitmap {
+    private fun frost(source: Bitmap): ImageBitmap? {
         val software = source.copy(Bitmap.Config.ARGB_8888, false)
         source.recycle()
         val w = THUMB_WIDTH
@@ -90,6 +98,14 @@ object FrostedBackdrop {
         if (thumb !== software) software.recycle()
         val pixels = IntArray(w * h)
         thumb.getPixels(pixels, 0, w, 0, 0, w, h)
+        val blank = pixels.all {
+            (it shr 16 and 0xFF) <= BLANK_LEVEL && (it shr 8 and 0xFF) <= BLANK_LEVEL && (it and 0xFF) <= BLANK_LEVEL
+        }
+        if (blank) {
+            Log.w(TAG, "Frost screenshot is blank (protected or hardware video)")
+            thumb.recycle()
+            return null
+        }
         repeat(BLUR_PASSES) { BoxBlur.blur(pixels, w, h, BLUR_RADIUS) }
         val out = thumb.copy(Bitmap.Config.ARGB_8888, true)
         thumb.recycle()

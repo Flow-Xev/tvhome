@@ -1,6 +1,7 @@
 package com.hamad.tvhome.system
 
 import android.view.KeyEvent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -115,8 +116,8 @@ private object Qs {
     val Rim = Color(0x2EFFFFFF)
     /** Darkens the frost so white type stays legible over a bright frame. */
     val FrostTint = Color(0x66000000)
-    /** Used when the box can't capture the screen (Android 10 and older, secure windows). */
-    val FallbackScrim = Color(0xE0101014)
+    /** Base of the fake frost: nearly opaque, so sharp video does not show through. */
+    val FallbackScrim = Color(0xFA000000)
     val IdleLabel = Color(0xC7FFFFFF)
 
     const val CIRCLE_FOCUS_SCALE = 1.12f
@@ -176,6 +177,7 @@ fun ControlCenter(
     state: OverlayState,
     controls: SystemControls,
     frost: ImageBitmap?,
+    liveBlur: Boolean = false,
     onSelect: (CcKind) -> Unit,
 ) {
     val context = LocalContext.current
@@ -283,7 +285,7 @@ fun ControlCenter(
     }
 
     Box(Modifier.fillMaxSize()) {
-        FrostLayer(frost, Modifier.fillMaxSize().graphicsLayer { alpha = presence.value.coerceIn(0f, 1f) })
+        FrostLayer(frost, liveBlur, Modifier.fillMaxSize().graphicsLayer { alpha = presence.value.coerceIn(0f, 1f) })
 
         Column(
             Modifier
@@ -427,7 +429,7 @@ private enum class EditBadge { Remove, Add }
 
 /** The frosted screen behind everything: the blurred screenshot, tinted, or a dark scrim. */
 @Composable
-private fun FrostLayer(frost: ImageBitmap?, modifier: Modifier) {
+private fun FrostLayer(frost: ImageBitmap?, liveBlur: Boolean, modifier: Modifier) {
     Box(modifier) {
         if (frost != null) {
             Image(frost, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
@@ -439,10 +441,37 @@ private fun FrostLayer(frost: ImageBitmap?, modifier: Modifier) {
                         Brush.verticalGradient(0f to Color(0x59000000), 0.6f to Color.Transparent, 1f to Color(0x40000000)),
                     ),
             )
+        } else if (liveBlur) {
+            Box(Modifier.fillMaxSize().background(Qs.FrostTint))
         } else {
-            Box(Modifier.fillMaxSize().background(Qs.FallbackScrim))
+            FakeFrost()
         }
     }
+}
+
+/** Stands in for blur when the screen can't be captured: soft pools of colour under a milky veil. */
+@Composable
+private fun FakeFrost() {
+    Box(
+        Modifier.fillMaxSize().drawBehind {
+            drawRect(Qs.FallbackScrim)
+            fun glow(color: Color, x: Float, y: Float, r: Float) {
+                val center = Offset(size.width * x, size.height * y)
+                val radius = size.width * r
+                drawCircle(
+                    Brush.radialGradient(listOf(color, Color.Transparent), center, radius),
+                    radius,
+                    center,
+                )
+            }
+            glow(Color(0x666A4CFF), 0.50f, 0.50f, 0.36f)
+            glow(Color(0x732F6BFF), 0.02f, 0.02f, 0.24f)
+            glow(Color(0x66A23BE8), 0.98f, 0.05f, 0.22f)
+            glow(Color(0x59FF3D7F), 0.98f, 0.98f, 0.24f)
+            glow(Color(0x59FF8A2A), 0.02f, 0.98f, 0.22f)
+            glow(Color(0x4019C7B5), 0.50f, 1.08f, 0.18f)
+        },
+    )
 }
 
 /** A milky glass surface with a hairline rim, lighter at the top edge like One UI's cards. */

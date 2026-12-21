@@ -3,6 +3,7 @@ package com.hamad.tvhome.system
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
 import android.graphics.PixelFormat
+import android.os.Build
 import android.util.Log
 import android.view.KeyEvent
 import android.view.WindowManager
@@ -55,7 +56,11 @@ class OverlayWindow(private val service: AccessibilityService) :
 
     val isShown: Boolean get() = view != null
 
-    fun show(content: @Composable () -> Unit): Boolean {
+    /** True when the system can blur live content behind our window (Android 12+, if the TV allows it). */
+    val canBlurBehind: Boolean
+        get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && wm.isCrossWindowBlurEnabled
+
+    fun show(blurBehind: Boolean = false, content: @Composable () -> Unit): Boolean {
         if (view != null) return true
         savedStateController.performRestore(null)
         lifecycleRegistry.currentState = Lifecycle.State.CREATED
@@ -71,7 +76,7 @@ class OverlayWindow(private val service: AccessibilityService) :
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) { content() }
             }
         }
-        val added = runCatching { wm.addView(compose, layoutParams()) }
+        val added = runCatching { wm.addView(compose, layoutParams(blurBehind)) }
             .onFailure { Log.e(TAG, "Overlay addView failed", it) }
             .isSuccess
         if (!added) {
@@ -101,7 +106,7 @@ class OverlayWindow(private val service: AccessibilityService) :
         store.clear()
     }
 
-    private fun layoutParams() = WindowManager.LayoutParams(
+    private fun layoutParams(blurBehind: Boolean) = WindowManager.LayoutParams(
         WindowManager.LayoutParams.MATCH_PARENT,
         WindowManager.LayoutParams.MATCH_PARENT,
         WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
@@ -112,9 +117,14 @@ class OverlayWindow(private val service: AccessibilityService) :
     ).apply {
         title = "tvOS overlay"
         windowAnimations = 0
+        if (blurBehind && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            flags = flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+            blurBehindRadius = (BLUR_DP * service.resources.displayMetrics.density).toInt()
+        }
     }
 
     private companion object {
         const val TAG = "SystemUi"
+        const val BLUR_DP = 40
     }
 }

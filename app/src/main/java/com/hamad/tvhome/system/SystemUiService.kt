@@ -556,13 +556,13 @@ class SystemUiService : AccessibilityService() {
 
     // ---- Overlays ----------------------------------------------------------------------------
 
-    private fun showOverlay(content: @Composable (OverlayState) -> Unit): Boolean {
+    private fun showOverlay(blurBehind: Boolean = false, content: @Composable (OverlayState) -> Unit): Boolean {
         if (overlay != null) return false
         val window = OverlayWindow(this)
         val state = OverlayState(window.keys) { onOverlayDismissed(window) }
         overlay = window
         overlayState = state
-        if (!window.show { content(state) }) {
+        if (!window.show(blurBehind) { content(state) }) {
             overlay = null
             overlayState = null
             return false
@@ -596,6 +596,13 @@ class SystemUiService : AccessibilityService() {
     private fun showControlCenter() {
         if (overlay != null || capturingFrost) return
         mouse.hide()
+        // Live blur where the system has it: no screenshot, and video keeps moving behind.
+        if (OverlayWindow(this).canBlurBehind) {
+            showOverlay(blurBehind = true) { state ->
+                ControlCenter(state, controls, frost = null, liveBlur = true) { kind -> onControlSelected(kind) }
+            }
+            return
+        }
         capturingFrost = true
         // Screenshot first (the overlay must not be in it), then open over the frosted copy.
         FrostedBackdrop.capture(this) { frost ->
