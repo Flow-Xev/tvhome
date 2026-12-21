@@ -222,7 +222,18 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         if (q.isEmpty()) heroQueue.remove(p.tab)
         next ?: return false
         val list = p.hero.toMutableList()
-        if (index in list.indices) list[index] = next else list.add(next)
+        val freshIds = heroFresh[p.tab]?.mapTo(HashSet()) { it.title.id } ?: emptySet()
+        val shown = list.getOrNull(index)
+        when {
+            // The page in view still holds an offline item: the fresh one takes its place.
+            shown != null && shown.title.id !in freshIds -> list[index] = next
+            // Every page already holds a fresh item (the saved stack can be shorter than today's
+            // lineup, sometimes only one item): grow the hero instead of overwriting the same
+            // single page over and over, which left the carousel stuck at one title.
+            list.size < (heroFresh[p.tab]?.size ?: list.size + 1) -> list.add(next)
+            index in list.indices -> list[index] = next
+            else -> list.add(next)
+        }
         p.hero = list
         return true
     }
@@ -412,6 +423,9 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     private val network = object : android.net.ConnectivityManager.NetworkCallback() {
         override fun onLost(n: android.net.Network) {
             offline = true
+            // The hero now on screen is yesterday's saved stack, whatever loaded earlier this run:
+            // forget which tabs got a lineup online so the comeback fetches a fresh one.
+            heroOnline.clear()
         }
 
         override fun onAvailable(n: android.net.Network) {
