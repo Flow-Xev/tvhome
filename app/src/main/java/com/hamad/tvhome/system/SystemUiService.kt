@@ -607,6 +607,7 @@ class SystemUiService : AccessibilityService() {
     }
 
     private fun onControlSelected(kind: CcKind) {
+        val screenshotDelayMs = 250L
         when (kind) {
             // The display is about to go dark: an exit animation would stall until wake.
             CcKind.Sleep, CcKind.ScreenSaver -> {
@@ -614,6 +615,11 @@ class SystemUiService : AccessibilityService() {
                 controls.perform(kind)
             }
             CcKind.Recents -> { dismissOverlayNow(); showSwitcher() }
+            // The panel must be gone before the screenshot is taken or the power menu opens.
+            CcKind.Screenshot, CcKind.PowerMenu -> {
+                dismissOverlayNow()
+                main.postDelayed({ controls.perform(kind) }, screenshotDelayMs)
+            }
             CcKind.Cursor -> {
                 dismissOverlayNow()
                 mouse.toggle(buttons.largeCursor)

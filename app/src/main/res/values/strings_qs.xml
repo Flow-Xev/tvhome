@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="qs_mute">Mute</string>
+    <string name="qs_unmute">Muted</string>
+    <string name="qs_screenshot">Screenshot</string>
+    <string name="qs_power_menu">Power menu</string>
+    <string name="qs_sleep_timer">Sleep timer</string>
+    <string name="qs_off">Off</string>
+    <string name="qs_on">On</string>
+    <string name="qs_minutes_left">%1$d min left</string>
+    <string name="qs_display">Display</string>
+    <string name="qs_sound">Sound</string>
+    <string name="qs_apps">Apps</string>
+    <string name="qs_date_time">Date &amp; time</string>
+    <string name="qs_storage">Storage</string>
+    <string name="qs_accessibility">Accessibility</string>
+    <string name="qs_developer">Developer</string>
+    <string name="qs_keyboard">Keyboard</string>
+    <string name="qs_edit">Edit</string>
+    <string name="qs_done">Done</string>
+    <string name="qs_edit_title">Edit buttons</string>
+    <string name="qs_edit_hint">Select a button to remove it, or add one from below.</string>
+    <string name="qs_available">Add buttons</string>
+</resources>

@@ -13,6 +13,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -59,32 +67,38 @@ import java.util.Locale
 
 /**
  * Quick settings, redesigned after Samsung One UI's quick panel and scaled for a TV seen from
- * the sofa: the whole screen frosts over, and the controls float on it in three groups —
- * a header (clock + small round Settings/Power buttons), a card with the big Wi-Fi/Bluetooth
- * pills and a grid of round toggles, then a thick volume slider pill.
+ * the sofa: the whole screen frosts over, and the controls float on it — a fixed header (clock +
+ * round Edit/Settings/Power buttons), then a scrolling area with a card of compact pills (Wi-Fi,
+ * Bluetooth, Sleep timer) and a 5-column grid of round toggles, then a thick volume slider pill.
+ * Edit mode lets the owner remove and add buttons; the choice is saved in [QsTiles].
  *
  * Focus is the remote's only pointer, so it has to read from three metres: the focused control
  * floods white with a black glyph and lifts; an active connection is Samsung blue.
  */
 private object Qs {
-    val PanelWidth = 620.dp
+    val PanelWidth = 640.dp
     val TopInset = 30.dp
+    val BottomInset = 24.dp
     val Drop = 36.dp
     val CardShape = RoundedCornerShape(30.dp)
     val CardPadding = 20.dp
     val Gap = 14.dp
+    val RowGap = 18.dp
+    /** Keep this much of the panel visible beyond the focused row while scrolling. */
+    val ScrollMargin = 28.dp
 
     val HeaderButton = 46.dp
     val HeaderGlyph = 22.dp
 
-    val PillHeight = 76.dp
-    val PillShape = RoundedCornerShape(38.dp)
-    val PillIcon = 50.dp
-    val PillGlyph = 24.dp
+    val PillHeight = 64.dp
+    val PillShape = RoundedCornerShape(32.dp)
+    val PillIcon = 42.dp
+    val PillGlyph = 21.dp
 
-    val Circle = 62.dp
-    val CircleGlyph = 26.dp
+    val Circle = 56.dp
+    val CircleGlyph = 24.dp
     val CircleLabelGap = 8.dp
+    val Badge = 22.dp
 
     val SliderHeight = 58.dp
     val SliderShape = RoundedCornerShape(29.dp)
@@ -92,6 +106,9 @@ private object Qs {
 
     /** One UI's active-tile blue (#3E91FF), brighter than tvOS blue so it holds on a TV panel. */
     val Active = Color(0xFF3E91FF)
+    /** Edit badges: One UI's remove red and add green. */
+    val Remove = Color(0xFFFF453A)
+    val Add = Color(0xFF30D158)
     /** Frosted surfaces: milky white over the blurred screen, with a hairline rim. */
     val Glass = Color(0x24FFFFFF)
     val GlassStrong = Color(0x33FFFFFF)
@@ -107,38 +124,52 @@ private object Qs {
     const val PILL_FOCUS_SCALE = 1.05f
     const val SLIDER_FOCUS_SCALE = 1.025f
     const val PRESSED_SCALE = 0.94f
-    const val COLUMNS = 4
+    const val COLUMNS = 5
+    const val PILLS_PER_ROW = 3
     const val STATUS_POLL_MS = 1_500L
 }
 
 private val SELECT_KEYS = setOf(KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER)
 
-private enum class RowStyle { Header, Pills, Circles, Slider }
+private enum class RowStyle { Header, Pills, Circles, Slider, EditShown, EditAdd }
 
 private data class QsRow(val style: RowStyle, val kinds: List<CcKind>)
 
 /** A focus position: row, then column within that row. */
 private data class Cell(val row: Int, val col: Int)
 
-private val HEADER_KINDS = listOf(CcKind.Settings, CcKind.Sleep)
-private val PILL_KINDS = listOf(CcKind.Network, CcKind.Bluetooth)
+/** Live state the tiles show, refreshed by polling while the panel is open. */
+private data class QsStatus(
+    val network: NetworkStatus,
+    val volume: VolumeLevel,
+    val muted: Boolean,
+    val bluetooth: Boolean?,
+    val sleepMinutes: Int?,
+)
 
-/** Groups the available controls into the One UI layout, top to bottom. */
-private fun layoutRows(kinds: List<CcKind>): List<QsRow> {
-    val header = HEADER_KINDS.filter { it in kinds }
-    val pills = PILL_KINDS.filter { it in kinds }
-    val circles = kinds.filter { it !in HEADER_KINDS && it !in PILL_KINDS && it != CcKind.Volume }
-    return buildList {
-        if (header.isNotEmpty()) add(QsRow(RowStyle.Header, header))
-        if (pills.isNotEmpty()) add(QsRow(RowStyle.Pills, pills))
-        circles.chunked(Qs.COLUMNS).forEach { add(QsRow(RowStyle.Circles, it)) }
-        if (CcKind.Volume in kinds) add(QsRow(RowStyle.Slider, listOf(CcKind.Volume)))
-    }
+private fun SystemControls.status() = QsStatus(networkStatus(), volume(), isMuted(), bluetoothOn(), sleepMinutesLeft())
+
+/** Normal layout, top to bottom: header, pills (3 a row), round toggles (5 a row), volume. */
+private fun normalRows(header: List<CcKind>, shown: List<CcKind>): List<QsRow> = buildList {
+    if (header.isNotEmpty()) add(QsRow(RowStyle.Header, header))
+    shown.filter { it.pill }.chunked(Qs.PILLS_PER_ROW).forEach { add(QsRow(RowStyle.Pills, it)) }
+    shown.filter { !it.pill && !it.wide }.chunked(Qs.COLUMNS).forEach { add(QsRow(RowStyle.Circles, it)) }
+    if (CcKind.Volume in shown) add(QsRow(RowStyle.Slider, listOf(CcKind.Volume)))
 }
 
-/** Where focus lands when the panel opens: the first pill, else the first control. */
-private fun firstCell(rows: List<QsRow>): Cell =
-    Cell(rows.indexOfFirst { it.style == RowStyle.Pills }.coerceAtLeast(0), 0)
+/** Edit layout: a Done button, the shown buttons (select = remove), then the ones to add. */
+private fun editRows(shown: List<CcKind>, addable: List<CcKind>): List<QsRow> = buildList {
+    add(QsRow(RowStyle.Header, listOf(CcKind.Edit)))
+    shown.chunked(Qs.COLUMNS).forEach { add(QsRow(RowStyle.EditShown, it)) }
+    addable.chunked(Qs.COLUMNS).forEach { add(QsRow(RowStyle.EditAdd, it)) }
+}
+
+/** Keeps focus on a real cell after the rows change (a button was removed or added). */
+private fun clamp(cell: Cell, rows: List<QsRow>): Cell {
+    if (rows.isEmpty()) return Cell(0, 0)
+    val r = cell.row.coerceIn(0, rows.lastIndex)
+    return Cell(r, cell.col.coerceIn(0, rows[r].kinds.lastIndex))
+}
 
 @Composable
 fun ControlCenter(
@@ -147,34 +178,86 @@ fun ControlCenter(
     frost: ImageBitmap?,
     onSelect: (CcKind) -> Unit,
 ) {
-    val rows = remember { layoutRows(controls.availableKinds()) }
-    var focus by remember { mutableStateOf(firstCell(rows)) }
+    val context = LocalContext.current
+    val available = remember { controls.availableKinds() }
+    val header = remember { available.filter { it.header } }
+    var shown by remember { mutableStateOf(QsTiles.load(context, available)) }
+    var editing by remember { mutableStateOf(false) }
+    val rows = remember(shown, editing) {
+        if (editing) editRows(shown, QsTiles.addable(shown, available)) else normalRows(header, shown)
+    }
+    var focus by remember { mutableStateOf(Cell(if (rows.size > 1) 1 else 0, 0)) }
     // Column to return to after passing through a shorter row (keeps your lane, like One UI).
-    var lane by remember { mutableStateOf(focus.col) }
+    var lane by remember { mutableStateOf(0) }
     var pressed by remember { mutableStateOf(false) }
-    var network by remember { mutableStateOf(controls.networkStatus()) }
-    var volume by remember { mutableStateOf(controls.volume()) }
+    var status by remember { mutableStateOf(controls.status()) }
     val presence = rememberPresence(state)
+    val scroll = rememberScrollState()
+    val rowBounds = remember { mutableMapOf<Int, Rect>() }
+    var viewport by remember { mutableStateOf<Rect?>(null) }
+    val density = LocalDensity.current
 
     LaunchedEffect(Unit) {
         while (true) {
             delay(Qs.STATUS_POLL_MS)
-            network = controls.networkStatus()
-            volume = controls.volume()
+            status = controls.status()
         }
     }
 
+    // Scroll so the focused row (plus a margin) is inside the viewport. One-shot, no idle frames.
+    LaunchedEffect(focus.row, rows) {
+        val view = viewport ?: return@LaunchedEffect
+        val row = rowBounds[focus.row] ?: return@LaunchedEffect
+        val margin = with(density) { Qs.ScrollMargin.toPx() }
+        val delta = when {
+            focus.row == 0 || rows[focus.row].style == RowStyle.Header -> -scroll.value.toFloat()
+            row.bottom + margin > view.bottom -> row.bottom + margin - view.bottom
+            row.top - margin < view.top -> row.top - margin - view.top
+            else -> 0f
+        }
+        if (delta != 0f) scroll.animateScrollTo((scroll.value + delta).toInt().coerceIn(0, scroll.maxValue), TvMotion.move())
+    }
+
+    fun select(kind: CcKind, style: RowStyle) {
+        when {
+            style == RowStyle.Header && kind == CcKind.Edit -> {
+                editing = !editing
+                val next = if (editing) editRows(shown, QsTiles.addable(shown, available)) else normalRows(header, shown)
+                focus = clamp(Cell(if (next.size > 1) 1 else 0, 0), next)
+                lane = focus.col
+            }
+            style == RowStyle.EditShown -> {
+                shown = shown - kind
+                QsTiles.save(context, shown)
+            }
+            style == RowStyle.EditAdd -> {
+                shown = shown + kind
+                QsTiles.save(context, shown)
+            }
+            kind.staysOpen -> {
+                controls.perform(kind)
+                status = controls.status()
+            }
+            else -> onSelect(kind)
+        }
+    }
+
+    // Removing or adding moves buttons between rows: keep focus on a real cell.
+    LaunchedEffect(rows) { focus = clamp(focus, rows) }
+
     OverlayKeys(state) { event ->
         if (rows.isEmpty()) return@OverlayKeys true
-        val row = rows[focus.row]
-        val kind = row.kinds[focus.col]
+        val here = clamp(focus, rows)
+        val row = rows[here.row]
+        val kind = row.kinds[here.col]
+        val isSlider = row.style == RowStyle.Slider
         if (event.keyCode in SELECT_KEYS) {
             // HIG "highlighted": the control dips while held; the action runs on release.
             when (event.action) {
-                KeyEvent.ACTION_DOWN -> if (event.repeatCount == 0 && kind != CcKind.Volume) pressed = true
+                KeyEvent.ACTION_DOWN -> if (event.repeatCount == 0 && !isSlider) pressed = true
                 KeyEvent.ACTION_UP -> if (pressed) {
                     pressed = false
-                    onSelect(kind)
+                    select(kind, row.style)
                 }
             }
             return@OverlayKeys true
@@ -182,18 +265,18 @@ fun ControlCenter(
         if (event.action != KeyEvent.ACTION_DOWN) return@OverlayKeys true
         pressed = false
         when (event.keyCode) {
-            KeyEvent.KEYCODE_DPAD_UP -> if (focus.row > 0) {
-                focus = Cell(focus.row - 1, lane.coerceAtMost(rows[focus.row - 1].kinds.lastIndex))
+            KeyEvent.KEYCODE_DPAD_UP -> if (here.row > 0) {
+                focus = Cell(here.row - 1, lane.coerceAtMost(rows[here.row - 1].kinds.lastIndex))
             }
-            KeyEvent.KEYCODE_DPAD_DOWN -> if (focus.row < rows.lastIndex) {
-                focus = Cell(focus.row + 1, lane.coerceAtMost(rows[focus.row + 1].kinds.lastIndex))
+            KeyEvent.KEYCODE_DPAD_DOWN -> if (here.row < rows.lastIndex) {
+                focus = Cell(here.row + 1, lane.coerceAtMost(rows[here.row + 1].kinds.lastIndex))
             }
             KeyEvent.KEYCODE_DPAD_LEFT ->
-                if (kind == CcKind.Volume) volume = controls.stepVolume(-1)
-                else if (focus.col > 0) focus = focus.copy(col = focus.col - 1).also { lane = it.col }
+                if (isSlider) status = status.copy(volume = controls.stepVolume(-1))
+                else if (here.col > 0) focus = here.copy(col = here.col - 1).also { lane = it.col }
             KeyEvent.KEYCODE_DPAD_RIGHT ->
-                if (kind == CcKind.Volume) volume = controls.stepVolume(+1)
-                else if (focus.col < row.kinds.lastIndex) focus = focus.copy(col = focus.col + 1).also { lane = it.col }
+                if (isSlider) status = status.copy(volume = controls.stepVolume(+1))
+                else if (here.col < row.kinds.lastIndex) focus = here.copy(col = here.col + 1).also { lane = it.col }
             else -> return@OverlayKeys false
         }
         true
@@ -205,7 +288,8 @@ fun ControlCenter(
         Column(
             Modifier
                 .align(Alignment.TopCenter)
-                .padding(top = Qs.TopInset)
+                .fillMaxHeight()
+                .padding(top = Qs.TopInset, bottom = Qs.BottomInset)
                 .width(Qs.PanelWidth)
                 .graphicsLayer {
                     // One UI's panel drops from the top edge and settles.
@@ -213,52 +297,133 @@ fun ControlCenter(
                     alpha = p.coerceIn(0f, 1f)
                     translationY = -(1f - p) * Qs.Drop.toPx()
                 },
-            verticalArrangement = Arrangement.spacedBy(Qs.Gap),
         ) {
+            val f = clamp(focus, rows)
             rows.forEachIndexed { r, row ->
                 if (row.style == RowStyle.Header) {
-                    Header(row.kinds, focusedCol = if (focus.row == r) focus.col else -1, pressed)
+                    Header(
+                        row.kinds,
+                        focusedCol = if (f.row == r) f.col else -1,
+                        pressed = pressed,
+                        editing = editing,
+                        modifier = Modifier.onGloballyPositioned { rowBounds[r] = it.boundsInWindow() },
+                    )
                 }
             }
-            val cardRows = rows.withIndex().filter { it.value.style == RowStyle.Pills || it.value.style == RowStyle.Circles }
-            if (cardRows.isNotEmpty()) {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .glassSurface(Qs.CardShape, Qs.Glass)
-                        .padding(Qs.CardPadding),
-                    verticalArrangement = Arrangement.spacedBy(18.dp),
-                ) {
-                    cardRows.forEach { (r, row) ->
-                        val focusedCol = if (focus.row == r) focus.col else -1
-                        when (row.style) {
-                            RowStyle.Pills -> Row(horizontalArrangement = Arrangement.spacedBy(Qs.Gap)) {
-                                row.kinds.forEachIndexed { c, kind ->
-                                    Pill(
-                                        kind, network.takeIf { kind == CcKind.Network },
-                                        focused = c == focusedCol, held = c == focusedCol && pressed,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-                                if (row.kinds.size == 1) Spacer(Modifier.weight(1f))
-                            }
-                            else -> Row {
-                                row.kinds.forEachIndexed { c, kind ->
-                                    CircleToggle(kind, focused = c == focusedCol, held = c == focusedCol && pressed, Modifier.weight(1f))
-                                }
-                                // Short last row keeps the grid's column widths.
-                                repeat(Qs.COLUMNS - row.kinds.size) { Spacer(Modifier.weight(1f)) }
-                            }
-                        }
-                    }
+            Spacer(Modifier.height(Qs.Gap))
+            // Everything under the header scrolls; focus drives the scroll position.
+            Column(
+                Modifier
+                    .weight(1f, fill = false)
+                    .onGloballyPositioned { viewport = it.boundsInWindow() }
+                    .verticalScroll(scroll, enabled = false)
+                    .padding(vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(Qs.Gap),
+            ) {
+                if (editing) {
+                    EditSections(rows, f, pressed, rowBounds)
+                } else {
+                    NormalSections(rows, f, pressed, status, rowBounds)
                 }
-            }
-            rows.forEachIndexed { r, row ->
-                if (row.style == RowStyle.Slider) VolumeSlider(volume, focused = focus.row == r)
             }
         }
     }
 }
+
+@Composable
+private fun NormalSections(rows: List<QsRow>, f: Cell, pressed: Boolean, status: QsStatus, rowBounds: MutableMap<Int, Rect>) {
+    val cardRows = rows.withIndex().filter { it.value.style == RowStyle.Pills || it.value.style == RowStyle.Circles }
+    if (cardRows.isNotEmpty()) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .glassSurface(Qs.CardShape, Qs.Glass)
+                .padding(Qs.CardPadding),
+            verticalArrangement = Arrangement.spacedBy(Qs.RowGap),
+        ) {
+            cardRows.forEach { (r, row) ->
+                val focusedCol = if (f.row == r) f.col else -1
+                val track = Modifier.onGloballyPositioned { rowBounds[r] = it.boundsInWindow() }
+                if (row.style == RowStyle.Pills) {
+                    Row(track, horizontalArrangement = Arrangement.spacedBy(Qs.Gap)) {
+                        row.kinds.forEachIndexed { c, kind ->
+                            Pill(kind, status, focused = c == focusedCol, held = c == focusedCol && pressed, modifier = Modifier.weight(1f))
+                        }
+                        repeat(Qs.PILLS_PER_ROW - row.kinds.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                } else {
+                    Row(track) {
+                        row.kinds.forEachIndexed { c, kind ->
+                            val muted = kind == CcKind.Mute && status.muted
+                            CircleToggle(
+                                kind,
+                                focused = c == focusedCol,
+                                held = c == focusedCol && pressed,
+                                active = muted,
+                                label = if (muted) stringResource(R.string.qs_unmute) else stringResource(kind.label),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        // Short last row keeps the grid's column widths.
+                        repeat(Qs.COLUMNS - row.kinds.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            }
+        }
+    }
+    rows.forEachIndexed { r, row ->
+        if (row.style == RowStyle.Slider) {
+            VolumeSlider(
+                status.volume,
+                muted = status.muted,
+                focused = f.row == r,
+                modifier = Modifier.onGloballyPositioned { rowBounds[r] = it.boundsInWindow() },
+            )
+        }
+    }
+}
+
+@Composable
+private fun EditSections(rows: List<QsRow>, f: Cell, pressed: Boolean, rowBounds: MutableMap<Int, Rect>) {
+    listOf(RowStyle.EditShown, RowStyle.EditAdd).forEach { style ->
+        val sectionRows = rows.withIndex().filter { it.value.style == style }
+        if (style == RowStyle.EditAdd && sectionRows.isEmpty()) return@forEach
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .glassSurface(Qs.CardShape, Qs.Glass)
+                .padding(Qs.CardPadding),
+            verticalArrangement = Arrangement.spacedBy(Qs.RowGap),
+        ) {
+            BasicText(
+                stringResource(if (style == RowStyle.EditShown) R.string.qs_edit_title else R.string.qs_available),
+                style = TvType.Callout.copy(fontWeight = FontWeight.SemiBold),
+            )
+            if (style == RowStyle.EditShown) {
+                BasicText(stringResource(R.string.qs_edit_hint), style = TvType.Caption1.copy(color = Qs.IdleLabel))
+            }
+            sectionRows.forEach { (r, row) ->
+                val focusedCol = if (f.row == r) f.col else -1
+                Row(Modifier.onGloballyPositioned { rowBounds[r] = it.boundsInWindow() }) {
+                    row.kinds.forEachIndexed { c, kind ->
+                        CircleToggle(
+                            kind,
+                            focused = c == focusedCol,
+                            held = c == focusedCol && pressed,
+                            active = false,
+                            label = stringResource(kind.label),
+                            badge = if (style == RowStyle.EditShown) EditBadge.Remove else EditBadge.Add,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    repeat(Qs.COLUMNS - row.kinds.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+        }
+    }
+}
+
+private enum class EditBadge { Remove, Add }
 
 /** The frosted screen behind everything: the blurred screenshot, tinted, or a dark scrim. */
 @Composable
@@ -298,22 +463,36 @@ private fun liftScale(focused: Boolean, held: Boolean, focusScale: Float): Float
 }
 
 @Composable
-private fun Header(kinds: List<CcKind>, focusedCol: Int, pressed: Boolean) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+private fun Header(kinds: List<CcKind>, focusedCol: Int, pressed: Boolean, editing: Boolean, modifier: Modifier) {
+    Row(modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) { Clock() }
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             kinds.forEachIndexed { c, kind ->
                 val focused = c == focusedCol
-                RoundGlyph(
-                    kind = kind,
-                    size = Qs.HeaderButton,
-                    glyph = Qs.HeaderGlyph,
-                    focused = focused,
-                    active = false,
-                    modifier = liftModifier(focused, focused && pressed, Qs.HEADER_FOCUS_SCALE),
-                )
+                val lift = liftModifier(focused, focused && pressed, Qs.HEADER_FOCUS_SCALE)
+                if (editing && kind == CcKind.Edit) {
+                    DoneButton(focused, lift)
+                } else {
+                    RoundGlyph(kind.glyph, Qs.HeaderButton, Qs.HeaderGlyph, focused, active = false, modifier = lift)
+                }
             }
         }
+    }
+}
+
+/** Edit mode's exit: a white-on-blue capsule, the One UI "Done". */
+@Composable
+private fun DoneButton(focused: Boolean, modifier: Modifier) {
+    val bg by animateColorAsState(if (focused) TvColors.FocusedFill else Qs.Active, tween(150), label = "qsDoneBg")
+    val fg by animateColorAsState(if (focused) TvColors.FocusedLabel else Color.White, tween(150), label = "qsDoneFg")
+    Box(
+        modifier
+            .height(Qs.HeaderButton)
+            .background(bg, RoundedCornerShape(Qs.HeaderButton / 2))
+            .padding(horizontal = 22.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        BasicText(stringResource(R.string.qs_done), style = TvType.Callout.copy(color = fg, fontWeight = FontWeight.SemiBold))
     }
 }
 
@@ -328,7 +507,7 @@ private fun liftModifier(focused: Boolean, held: Boolean, scale: Float): Modifie
 
 /** A round glyph button: glass idle, Samsung blue when on, white with a black glyph when focused. */
 @Composable
-private fun RoundGlyph(kind: CcKind, size: Dp, glyph: Dp, focused: Boolean, active: Boolean, modifier: Modifier = Modifier) {
+private fun RoundGlyph(glyphRes: Int, size: Dp, glyph: Dp, focused: Boolean, active: Boolean, modifier: Modifier = Modifier) {
     val bg by animateColorAsState(
         when {
             focused -> TvColors.FocusedFill
@@ -351,7 +530,7 @@ private fun RoundGlyph(kind: CcKind, size: Dp, glyph: Dp, focused: Boolean, acti
         contentAlignment = Alignment.Center,
     ) {
         Image(
-            painterResource(kind.glyph),
+            painterResource(glyphRes),
             contentDescription = null,
             colorFilter = ColorFilter.tint(fg),
             modifier = Modifier.size(glyph),
@@ -359,19 +538,37 @@ private fun RoundGlyph(kind: CcKind, size: Dp, glyph: Dp, focused: Boolean, acti
     }
 }
 
-/** One UI's big connection pill: round icon, title, live status. */
+/** One UI's connection pill (compact, three to a row): round icon, title, live status. */
 @Composable
-private fun Pill(kind: CcKind, network: NetworkStatus?, focused: Boolean, held: Boolean, modifier: Modifier) {
-    val active = network != null && network != NetworkStatus.Disconnected
-    val title = when (network) {
-        NetworkStatus.Ethernet -> stringResource(R.string.sys_cc_network)
+private fun Pill(kind: CcKind, status: QsStatus, focused: Boolean, held: Boolean, modifier: Modifier) {
+    val network = status.network
+    val title = when {
+        kind == CcKind.Network && network == NetworkStatus.Ethernet -> stringResource(R.string.sys_cc_network)
         else -> stringResource(kind.label)
     }
-    val subtitle = when (network) {
-        null -> null
-        is NetworkStatus.Wifi -> network.ssid ?: stringResource(R.string.sys_cc_wifi_connected)
-        NetworkStatus.Ethernet -> stringResource(R.string.sys_cc_ethernet)
-        NetworkStatus.Disconnected -> stringResource(R.string.sys_cc_wifi_off)
+    val subtitle: String?
+    val active: Boolean
+    when (kind) {
+        CcKind.Network -> {
+            active = network != NetworkStatus.Disconnected
+            subtitle = when (network) {
+                is NetworkStatus.Wifi -> network.ssid ?: stringResource(R.string.sys_cc_wifi_connected)
+                NetworkStatus.Ethernet -> stringResource(R.string.sys_cc_ethernet)
+                NetworkStatus.Disconnected -> stringResource(R.string.sys_cc_wifi_off)
+            }
+        }
+        CcKind.Bluetooth -> {
+            active = status.bluetooth == true
+            subtitle = status.bluetooth?.let { stringResource(if (it) R.string.qs_on else R.string.qs_off) }
+        }
+        CcKind.SleepTimer -> {
+            active = status.sleepMinutes != null
+            subtitle = status.sleepMinutes?.let { stringResource(R.string.qs_minutes_left, it) } ?: stringResource(R.string.qs_off)
+        }
+        else -> {
+            active = false
+            subtitle = null
+        }
     }
     val s = liftScale(focused, held, Qs.PILL_FOCUS_SCALE)
     val bg by animateColorAsState(if (focused) TvColors.FocusedFill else Qs.Glass, tween(150), label = "qsPillBg")
@@ -396,7 +593,7 @@ private fun Pill(kind: CcKind, network: NetworkStatus?, focused: Boolean, held: 
             }
             .background(bg, Qs.PillShape)
             .border(1.dp, if (focused) Color.Transparent else Qs.Rim, Qs.PillShape)
-            .padding(start = 13.dp, end = 20.dp),
+            .padding(start = 11.dp, end = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(Qs.PillIcon).background(iconBg, CircleShape), contentAlignment = Alignment.Center) {
@@ -407,57 +604,86 @@ private fun Pill(kind: CcKind, network: NetworkStatus?, focused: Boolean, held: 
                 modifier = Modifier.size(Qs.PillGlyph),
             )
         }
-        Spacer(Modifier.width(14.dp))
+        Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             BasicText(
                 title,
-                style = TvType.Callout.copy(color = fg, fontWeight = FontWeight.SemiBold),
+                style = TvType.Body.copy(color = fg, fontWeight = FontWeight.SemiBold),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             if (subtitle != null) {
-                BasicText(subtitle, style = TvType.Caption1.copy(color = sub), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                BasicText(subtitle, style = TvType.Caption2.copy(color = sub), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
 }
 
-/** One UI's round quick toggle with its label underneath. */
+/** One UI's round quick toggle with its label underneath; in Edit mode it wears a −/+ badge. */
 @Composable
-private fun CircleToggle(kind: CcKind, focused: Boolean, held: Boolean, modifier: Modifier) {
+private fun CircleToggle(
+    kind: CcKind,
+    focused: Boolean,
+    held: Boolean,
+    active: Boolean,
+    label: String,
+    modifier: Modifier,
+    badge: EditBadge? = null,
+) {
     val s = liftScale(focused, held, Qs.CIRCLE_FOCUS_SCALE)
-    val label by animateColorAsState(if (focused) Color.White else Qs.IdleLabel, tween(150), label = "qsLabel")
+    val labelColor by animateColorAsState(if (focused) Color.White else Qs.IdleLabel, tween(150), label = "qsLabel")
     Column(
         modifier.graphicsLayer { scaleX = s; scaleY = s },
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        RoundGlyph(kind, Qs.Circle, Qs.CircleGlyph, focused, active = false)
+        Box {
+            RoundGlyph(kind.glyph, Qs.Circle, Qs.CircleGlyph, focused, active)
+            if (badge != null) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = 6.dp, y = (-4).dp)
+                        .size(Qs.Badge)
+                        .background(if (badge == EditBadge.Remove) Qs.Remove else Qs.Add, CircleShape)
+                        .border(1.5.dp, Color(0x99000000), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Image(
+                        painterResource(if (badge == EditBadge.Remove) R.drawable.sys_minus else R.drawable.sys_plus),
+                        contentDescription = null,
+                        colorFilter = ColorFilter.tint(Color.White),
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
+        }
         Spacer(Modifier.height(Qs.CircleLabelGap))
         BasicText(
-            stringResource(kind.label),
+            label,
             style = TvType.Caption1.copy(
-                color = label,
+                color = labelColor,
                 fontWeight = if (focused) FontWeight.SemiBold else FontWeight.Medium,
                 textAlign = TextAlign.Center,
             ),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 4.dp),
+            modifier = Modifier.padding(horizontal = 2.dp),
         )
     }
 }
 
 /** One UI's thick slider pill: the fill carries the speaker glyph; LEFT/RIGHT step the volume. */
 @Composable
-private fun VolumeSlider(level: VolumeLevel, focused: Boolean) {
-    val fill by animateFloatAsState(level.fraction, TvMotion.move(), label = "qsVolume")
+private fun VolumeSlider(level: VolumeLevel, muted: Boolean, focused: Boolean, modifier: Modifier) {
+    val fraction = if (muted) 0f else level.fraction
+    val fill by animateFloatAsState(fraction, TvMotion.move(), label = "qsVolume")
     val s = liftScale(focused, false, Qs.SLIDER_FOCUS_SCALE)
     val ring by animateColorAsState(if (focused) Color.White else Qs.Rim, tween(150), label = "qsRing")
-    val percent = (level.fraction * 100).toInt()
+    val percent = (fraction * 100).toInt()
     // The glyph sits on the fill once there is enough of it, so it turns dark like One UI.
-    val glyphOnFill = level.fraction > 0.08f
+    val glyphOnFill = fraction > 0.08f
     Box(
-        Modifier
+        modifier
             .fillMaxWidth()
             .height(Qs.SliderHeight)
             .graphicsLayer {
@@ -483,15 +709,15 @@ private fun VolumeSlider(level: VolumeLevel, focused: Boolean) {
             .padding(horizontal = 20.dp),
     ) {
         Image(
-            painterResource(CcKind.Volume.glyph),
+            painterResource(if (muted) R.drawable.sys_mute else CcKind.Volume.glyph),
             contentDescription = null,
             colorFilter = ColorFilter.tint(if (glyphOnFill) Color(0xFF1C1C1E) else Color.White),
             modifier = Modifier.size(Qs.SliderGlyph).align(Alignment.CenterStart),
         )
         BasicText(
-            "$percent",
+            if (muted) stringResource(R.string.qs_unmute) else "$percent",
             style = TvType.Callout.copy(
-                color = if (level.fraction > 0.9f) Color(0xFF1C1C1E) else Color.White,
+                color = if (fraction > 0.9f) Color(0xFF1C1C1E) else Color.White,
                 fontWeight = FontWeight.SemiBold,
             ),
             modifier = Modifier.align(Alignment.CenterEnd),
