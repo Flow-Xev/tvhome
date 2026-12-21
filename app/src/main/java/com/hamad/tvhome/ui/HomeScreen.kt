@@ -213,6 +213,7 @@ private fun HeroBackdrop(vm: HomeViewModel, page: TabPage, scroll: Animatable<Fl
         heroH = heroHeight(vm, page).value - HomeDims.RowTop.value,
         lifted = vm.showsAppsRow(page),
         onShown = { page.shownHero = it },
+        epoch = page.heroEpoch,
     )
     // Warm both neighbours (baked art + logo) once the current crossfade is done, so paging
     // either way never waits and the bake never competes with a running fade. The art is also
@@ -244,7 +245,7 @@ private fun HeroAutoplay(vm: HomeViewModel, page: TabPage) {
                 && page.hero.size > 1 && page.autoAdvances < page.hero.size
         }
     }
-    LaunchedEffect(page, page.heroPage, running) {
+    LaunchedEffect(page, page.heroPage, page.heroEpoch, running) {
         if (!running) return@LaunchedEffect
         delay(Motion.HERO_AUTOPLAY_MS)
         vm.autoAdvance()

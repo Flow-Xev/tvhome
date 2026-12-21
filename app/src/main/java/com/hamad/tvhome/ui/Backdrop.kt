@@ -19,6 +19,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -72,13 +73,23 @@ private class BackdropState {
         }.also { filters[step] = it }
     }
 
-    /** [sharpen]: the same picture at full resolution replacing its quick preview, so a short fade. */
-    suspend fun show(next: ImageBitmap?, sharpen: Boolean = false) {
+    /**
+     * [sharpen]: the same picture at full resolution replacing its quick preview, so a short fade.
+     * [soft]: a whole new lineup arriving, so a slow eased fade.
+     */
+    suspend fun show(next: ImageBitmap?, sharpen: Boolean = false, soft: Boolean = false) {
         if (next == current && previous == null) return
-        previous = current
+        // Interrupted early in a fade, the incoming picture is barely visible: keep the picture
+        // that is really on screen underneath instead of popping it away.
+        if (previous == null || fade.value >= 0.5f) previous = current
         current = next
         fade.snapTo(0f)
-        fade.animateTo(1f, tween(if (sharpen) SHARPEN_FADE_MS else Motion.HERO_FADE_MS))
+        val spec = when {
+            sharpen -> tween<Float>(SHARPEN_FADE_MS)
+            soft -> tween(Motion.HERO_SWAP_FADE_MS, easing = Motion.HeroSwapEasing)
+            else -> tween(Motion.HERO_FADE_MS)
+        }
+        fade.animateTo(1f, spec)
         previous = null
     }
 }
@@ -109,10 +120,15 @@ fun Backdrop(
     lifted: Boolean,
     onShown: (HeroItem?) -> Unit,
     modifier: Modifier = Modifier,
+    epoch: Int = 0,
 ) {
     val context = LocalContext.current
     val state = remember { BackdropState() }
+    val currentEpoch by rememberUpdatedState(epoch)
+    // The lineup the picture on screen belongs to; a change means a whole new lineup → soft fade.
+    val shownEpoch = remember(owner) { intArrayOf(epoch) }
     LaunchedEffect(owner, item, lifted, plain, waiting) {
+        fun soft(): Boolean = (currentEpoch != shownEpoch[0]).also { shownEpoch[0] = currentEpoch }
         if (plain) return@LaunchedEffect state.show(null)
         // Still fetching the very first lineup (nothing saved yet): stay dark rather than flash
         // the wallpaper for a moment before the real art.
@@ -128,18 +144,19 @@ fun Backdrop(
         }
         HeroArt.peek(url, lifted)?.let {
             onShown(item)
-            return@LaunchedEffect state.show(it)
+            return@LaunchedEffect state.show(it, soft = soft())
         }
+        // Until the new picture is baked the old one stays fully on screen: no blank, no flash.
         val preview = safely { HeroArt.preview(context, url, lifted) }
         if (preview != null) {
             onShown(item)
-            state.show(preview)
+            state.show(preview, soft = soft())
         }
         val full = safely { HeroArt.get(context, url, lifted) }
         when {
             full != null -> {
                 if (preview == null) onShown(item)
-                state.show(full, sharpen = preview != null)
+                if (preview == null) state.show(full, soft = soft()) else state.show(full, sharpen = true)
             }
             preview == null -> {
                 onShown(item)

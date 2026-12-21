@@ -1,5 +1,6 @@
 package com.hamad.tvhome.ui
 
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
@@ -93,6 +94,10 @@ object Motion {
     fun <T> scroll() = spring<T>(dampingRatio = 0.92f, stiffness = 260f)
     const val HERO_AUTOPLAY_MS = 6_000L
     const val HERO_FADE_MS = 380
+    /** A whole new lineup replacing the hero (offline stack → today's picks): slow and soft. */
+    const val HERO_SWAP_FADE_MS = 1_100
+    /** Ease-in-out sine: starts and lands gently, no visible "snap" at either end. */
+    val HeroSwapEasing = CubicBezierEasing(0.37f, 0f, 0.63f, 1f)
     const val TAB_OUT_MS = 110
     const val TAB_IN_MS = 200
 }

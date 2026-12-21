@@ -68,6 +68,9 @@ class ContentRepository(private val tmdb: TmdbClient) {
         }
     }
 
+    /** How many rows [rows] asks for on [tab]; a set much shorter than this came over a poor link. */
+    fun expectedRows(tab: Tab, installed: Set<String>): Int = specs(tab, installed).size
+
     // ── Hero ─────────────────────────────────────────────────────────────────────────────────
 
     /**

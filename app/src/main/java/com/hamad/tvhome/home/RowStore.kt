@@ -2,8 +2,17 @@ package com.hamad.tvhome.home
 
 import android.content.Context
 import android.util.Log
+import coil3.SingletonImageLoader
+import coil3.request.CachePolicy
+import coil3.request.ImageRequest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -15,6 +24,10 @@ import java.io.File
  */
 object RowStore {
     private const val TAG = "RowStore"
+    /** Cards per row warmed before new rows replace the shown ones (about a screen's width). */
+    private const val PREFETCH_PER_ROW = 7
+    private const val PREFETCH_PARALLEL = 4
+    private const val PREFETCH_TIMEOUT_MS = 25_000L
 
     private fun file(ctx: Context, tab: Tab) =
         File(File(ctx.applicationContext.filesDir, "rows").apply { mkdirs() }, "${tab.name.lowercase()}.json")
@@ -38,6 +51,43 @@ object RowStore {
                 )
             }
         }.onFailure { Log.w(TAG, "Saved rows unreadable", it) }.getOrDefault(emptyList())
+    }
+
+    /**
+     * Puts the first cards of each row into the image disk cache (bytes only, nothing decoded
+     * into memory), so new rows appear with their pictures and stay available offline. Gives up
+     * quietly after [PREFETCH_TIMEOUT_MS]: a slow link must not hold the new rows back forever.
+     */
+    suspend fun prefetch(ctx: Context, rows: List<ContentRow>) = withContext(Dispatchers.IO) {
+        val urls = rows.flatMap { r ->
+            r.items.take(PREFETCH_PER_ROW).mapNotNull { if (r.style == CardStyle.Poster) it.posterUrl else it.cardUrl }
+        }.distinct().filterNot { ShelfImages.isOnDisk(ctx, it) }
+        if (urls.isEmpty()) return@withContext
+        val loader = SingletonImageLoader.get(ctx)
+        val gate = Semaphore(PREFETCH_PARALLEL)
+        withTimeoutOrNull(PREFETCH_TIMEOUT_MS) {
+            coroutineScope {
+                urls.forEach { url ->
+                    launch {
+                        gate.withPermit {
+                            val request = ImageRequest.Builder(ctx)
+                                .data(url)
+                                .size(64, 36)
+                                .memoryCachePolicy(CachePolicy.DISABLED)
+                                .diskCachePolicy(CachePolicy.ENABLED)
+                                .build()
+                            try {
+                                loader.execute(request)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                Log.w(TAG, "Row art prefetch failed", e)
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     suspend fun save(ctx: Context, tab: Tab, rows: List<ContentRow>) = withContext(Dispatchers.IO) {

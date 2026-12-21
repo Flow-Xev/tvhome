@@ -29,6 +29,11 @@ import kotlin.math.roundToInt
 object HeroStore {
     private const val TAG = "HeroStore"
     private const val MAX_ITEMS = 12
+    /**
+     * A lineup at least this long is a complete one. A shorter one (a poor link that returned or
+     * downloaded only a few titles) never overwrites a longer saved stack.
+     */
+    const val MIN_FULL = 5
     /** Art written this recently may belong to a stack that is still being kept: never prune it. */
     private const val PRUNE_GRACE_MS = 30L * 60 * 1000
     private const val JPEG_QUALITY = 90
@@ -82,7 +87,10 @@ object HeroStore {
         imageFile(ctx, url).takeIf { it.length() > 0 }?.let(::local)
     }
 
-    /** Saves [items] (already kept) as [tab]'s stack, then deletes art no tab refers to any more. */
+    /**
+     * Saves [items] (already kept) as [tab]'s whole stack, replacing the old one, then deletes art
+     * no tab refers to any more. A short set never replaces a longer saved stack (see [MIN_FULL]).
+     */
     suspend fun save(ctx: Context, tab: Tab, items: List<HeroItem>) = withContext(Dispatchers.IO) {
         if (items.isEmpty()) return@withContext
         lock.withLock { saveLocked(ctx, tab, items) }
@@ -90,14 +98,12 @@ object HeroStore {
 
     private fun saveLocked(ctx: Context, tab: Tab, items: List<HeroItem>) {
         runCatching {
-            // A flaky connection may keep only a few fresh items: top the stack up with the
-            // previous one (art still on disk) so the offline lineup stays a full carousel.
-            val ids = items.mapTo(HashSet()) { it.title.id }
-            val topUp = readStack(ctx, tab).filter { old ->
-                old.title.id !in ids && old.title.heroUrl?.let { imageFile(ctx, it).length() > 0 } == true
+            if (items.size < MIN_FULL) {
+                val saved = readStack(ctx, tab).count { old -> old.title.heroUrl?.let { imageFile(ctx, it).length() > 0 } == true }
+                if (saved > items.size) return
             }
             val arr = JSONArray()
-            (items + topUp).take(MAX_ITEMS).forEach { arr.put(encode(it)) }
+            items.distinctBy { it.title.id }.take(MAX_ITEMS).forEach { arr.put(encode(it)) }
             val f = stackFile(ctx, tab)
             val tmp = File(f.parentFile, f.name + ".tmp")
             tmp.writeText(arr.toString())

@@ -49,6 +49,11 @@ class TabPage(val tab: Tab) {
     var row by mutableIntStateOf(Zone.BAR)
     var heroPage by mutableIntStateOf(0)
     /**
+     * Bumped each time a whole new lineup replaces the hero (offline stack → today's picks): the
+     * backdrop and title use a slower, softer crossfade for that one change.
+     */
+    var heroEpoch by mutableIntStateOf(0)
+    /**
      * The item whose artwork is actually on screen (set by the backdrop as its crossfade starts).
      * The title block and Play read this, not [heroItem], so words never run ahead of the picture.
      */

@@ -25,6 +25,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,7 +78,7 @@ fun HeroDetails(vm: HomeViewModel, page: TabPage, modifier: Modifier = Modifier)
                 .align(Alignment.BottomStart)
                 .padding(start = TvDims.SafeH, bottom = HomeDims.HeroBottom),
         ) {
-            TitleSwap(item)
+            TitleSwap(item, page.heroEpoch)
             Spacer(Modifier.height(18.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
                 HeroButton(
@@ -106,11 +107,16 @@ fun HeroDetails(vm: HomeViewModel, page: TabPage, modifier: Modifier = Modifier)
  * the incoming over the whole fade. Alpha is modulated per draw (no offscreen layers).
  */
 @Composable
-private fun TitleSwap(item: HeroItem) {
+private fun TitleSwap(item: HeroItem, epoch: Int) {
     var current by remember { mutableStateOf(item) }
     var outgoing by remember { mutableStateOf<HeroItem?>(null) }
     val fade = remember { Animatable(1f) }
+    val currentEpoch by rememberUpdatedState(epoch)
+    val shownEpoch = remember { intArrayOf(epoch) }
     LaunchedEffect(item) {
+        // A whole new lineup: the words follow the backdrop's slow, soft crossfade.
+        val soft = currentEpoch != shownEpoch[0]
+        shownEpoch[0] = currentEpoch
         if (item.title.id == current.title.id) {
             current = item
             return@LaunchedEffect
@@ -118,7 +124,7 @@ private fun TitleSwap(item: HeroItem) {
         outgoing = current
         current = item
         fade.snapTo(0f)
-        fade.animateTo(1f, tween(Motion.HERO_FADE_MS))
+        fade.animateTo(1f, if (soft) tween(Motion.HERO_SWAP_FADE_MS, easing = Motion.HeroSwapEasing) else tween(Motion.HERO_FADE_MS))
         outgoing = null
     }
     Box(contentAlignment = Alignment.BottomStart) {
